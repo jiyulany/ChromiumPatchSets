@@ -115,9 +115,11 @@ patchsets/154/
 │           * BaseRenderingContext2D 跟踪 image-only 画布：纯 drawImage
 │             画布在 getImageData/toDataURL/convertToBlob 中免噪，
 │             base64 白名单命中 #0、输出 11426B
-│           * 同一画布内容仅加噪写回一次，避免半透明像素重复
-│             premultiply/unpremultiply 产生 ±1 漂移；真实绘制使状态失效，
-│             drawImage 像素遍历差异 0/31200；保护左上角 (0,0) 像素
+│           * 噪声仅作用于 getImageData 返回副本，不再 putImageData 写回；
+│             toDataURL/convertToBlob 直接编码同一读回像素，避免预乘 Alpha
+│             舍入导致 Canvas 与 PNG 两条管线不一致
+│           * 仅扰动 Alpha=255 的不透明像素，透明/半透明像素保持原值；
+│             保护左上角 (0,0) 像素
 │           * HTMLCanvasElement 与 OffscreenCanvas 共用噪声 readback，
 │             保持普通 Canvas 与 OffscreenCanvas 输出一致
 │           * navigator.deviceMemory、browser 导航 Client Hints、renderer
@@ -128,6 +130,11 @@ patchsets/154/
 │             rgb(37,99,235) 探针 tampered=false），非纯色真实绘制的
 │             确定性幂等噪声、稳定 hash、往返一致性均不受影响；
 │             fingerprint_manager.cc 的 device-memory lazy-init 已移至 08
+│           * 补收编 (2026-12-05)：修复 canvas-png-test 检测——原实现对
+│             Alpha=0 像素注入 RGB 噪声并写回画布，getImageData 读到 1，
+│             PNG 编解码归零为 0（28 字节差异）。改为仅不透明像素读回
+│             噪声 + 同一像素源编码后，检测 diffs=0；纯色免噪、非纯色
+│             噪声、重复读取幂等及 OffscreenCanvas Blob 回归均通过
 │   └── 10-cdp-detection-evasion.patch         ← 4 文件 (2026-11-22 补收编)
 │           CDP 检测规避（cdp_fp）+ fingerprint-json 传递块补收编：
 │           * render_process_host_impl.cc：完整携带 fingerprint-json

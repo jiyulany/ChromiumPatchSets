@@ -65,7 +65,7 @@ index e5af4af..30d8610 100644
    if (creator->Start(*base::CommandLine::ForCurrentProcess(), base::FilePath(),
                       profile_info, last_opened_profiles)) {
 diff --git a/chrome/browser/r0_license/r0_license_monitor.cc b/chrome/browser/r0_license/r0_license_monitor.cc
-index 57c23e6..8d4ff77 100644
+index 57c23e6..ad508a5 100644
 --- a/chrome/browser/r0_license/r0_license_monitor.cc
 +++ b/chrome/browser/r0_license/r0_license_monitor.cc
 @@ -34,16 +34,21 @@
@@ -96,21 +96,21 @@ index 57c23e6..8d4ff77 100644
  // Network and timing.
 -constexpr int kMaxStartRetries = 3;            // start only.
  constexpr int kMaxInitAttempts = 80;           // ~20 s wait for URL factory.
-+// Start-phase tolerance for transient network/proxy failures (2026-11-19):
++// Start-phase tolerance for transient network/proxy failures (2026-12-07):
 +// keep retrying for up to kStartRetryWindow with slowed backoff. A single
 +// successful lease start inside the window keeps the browser running, so a
 +// briefly unavailable proxy does not terminate the process. Only a full
 +// window without one success is fatal. Definitive server rejections (4xx,
 +// valid=false) are never tolerated.
-+constexpr base::TimeDelta kStartRetryWindow = base::Seconds(60);
++constexpr base::TimeDelta kStartRetryWindow = base::Minutes(3);
 +constexpr base::TimeDelta kStartRetryDelayCap = base::Seconds(10);
-+// Heartbeat-phase tolerance for transient failures (2026-11-19): network
-+// errors, timeouts and 408/429/5xx responses retry with slowed backoff for
-+// up to kMaxConsecutiveHeartbeatFailures CONSECUTIVE attempts, even past the
-+// signed lease expiry; any single successful renewal resets the counter.
-+// Definitive rejections (valid=false, other 4xx, malformed JSON, bad token
-+// signature) are never tolerated and still terminate immediately.
-+constexpr unsigned int kMaxConsecutiveHeartbeatFailures = 10;
++// Heartbeat-phase tolerance for transient failures (2026-12-07): network
++// errors, timeouts, 408/429/5xx responses and malformed JSON retry with
++// slowed backoff for up to kHeartbeatFailureWindow, even past the signed
++// lease expiry; any single successful renewal resets the outage timestamp.
++// Definitive rejections (valid=false, other 4xx, bad token signature) are
++// never tolerated and still terminate immediately.
++constexpr base::TimeDelta kHeartbeatFailureWindow = base::Minutes(5);
  // Keep the pre-authorization window small: every renderer spawned before the
  // lease completes runs with stock fingerprints for its whole lifetime, so the
  // first lease attempt should go out as soon as the main loop is up.
@@ -205,17 +205,17 @@ index 57c23e6..8d4ff77 100644
                 << " http_status=" << http_status << " body="
                 << (body ? *body : std::string("<null>"));
    }
-@@ -343,21 +393,34 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+@@ -342,22 +392,37 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   active_loader_.reset();
    if (closing_) return;
  
-   if (retryable) {
+-  if (retryable) {
 -    // Retryable: brief backoff and try up to kMaxStartRetries.
 -    if (start_retries_ < kMaxStartRetries) {
 -      const int delay_ms = 250 << start_retries_;
-+    // Tolerate transient network/proxy failures for up to kStartRetryWindow:
-+    // any single success inside the window is enough; the window only
-+    // expires when every attempt failed. Backoff: 1s→2s→4s→8s, capped at
-+    // kStartRetryDelayCap so the polling frequency stays gentle.
++  const auto retry_start = [this, net_error, http_status](const char* reason) {
++    // Tolerate transient failures (including HTTP 200 with malformed JSON,
++    // such as a captive-portal login page) for up to kStartRetryWindow.
 +    if (start_deadline_tick_.is_null()) {
 +      start_deadline_tick_ = base::TimeTicks::Now() + kStartRetryWindow;
 +    }
@@ -225,8 +225,8 @@ index 57c23e6..8d4ff77 100644
 +          1000 << std::min(start_retries_ - 1, 3u),
 +          kStartRetryDelayCap.InMilliseconds());
 +      R0_LOG(ERROR) << "[r0_license] start retry #" << start_retries_
-+                    << " scheduled in " << backoff_ms
-+                    << "ms (net_error=" << net_error
++                    << " scheduled in " << backoff_ms << "ms (" << reason
++                    << ", net_error=" << net_error
 +                    << " http_status=" << http_status << ")";
        content::GetUIThreadTaskRunner({})->PostDelayedTask(
            FROM_HERE,
@@ -240,22 +240,55 @@ index 57c23e6..8d4ff77 100644
 -        "the authorization service is temporarily unavailable (net_error=%d "
 -        "http_status=%d); the API key was not rejected",
 -        net_error, http_status));
-+        "the authorization service was unreachable for %d seconds "
-+        "(net_error=%d http_status=%d); the API key was not rejected",
-+        static_cast<int>(kStartRetryWindow.InSeconds()), net_error,
++        "start authorization failed for %d seconds (%s; net_error=%d "
++        "http_status=%d); no definitive API key rejection was received",
++        static_cast<int>(kStartRetryWindow.InSeconds()), reason, net_error,
 +        http_status));
++  };
++
++  if (retryable) {
++    retry_start("transport/HTTP failure");
      return;
    }
    if (http_status >= 400) {
-@@ -367,6 +430,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+@@ -366,13 +431,6 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+         http_status));
      return;
    }
-   start_retries_ = 0;
-+  start_deadline_tick_ = base::TimeTicks();
+-  start_retries_ = 0;
+-
+-  // The start phase is definitively over once any response body arrived:
+-  // no further start requests will be made (heartbeats use the signed
+-  // token), so the raw API key can be securely cleared now.
+-  OPENSSL_cleanse(const_cast<char*>(api_key_.data()), api_key_.size());
+-  api_key_.clear();
  
-   // The start phase is definitively over once any response body arrived:
-   // no further start requests will be made (heartbeats use the signed
-@@ -451,8 +515,8 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   // Validate Content-Type / size before trusting the body.
+   // SimpleURLLoader does not currently surface Content-Type via the
+@@ -384,7 +442,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+ 
+   auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
+   if (!parsed) {
+-    HandleFatal("the authorization service returned malformed JSON");
++    retry_start("malformed JSON");
+     return;
+   }
+   std::optional<bool> valid_opt = parsed->FindBool("valid");
+@@ -437,6 +495,13 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+     return;
+   }
+ 
++  // The start phase is definitively over only after a verified lease. Until
++  // then the raw key must remain available for transient-failure retries.
++  start_retries_ = 0;
++  start_deadline_tick_ = base::TimeTicks();
++  OPENSSL_cleanse(const_cast<char*>(api_key_.data()), api_key_.size());
++  api_key_.clear();
++
+   // Commit lease state and arm the first heartbeat.
+   lease_id_ = *lease_id_ptr;
+   token_ = *token_ptr;
+@@ -451,8 +516,8 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
    // exit path is ever patched out, the browser keeps running with completely
    // stock fingerprints.
    content::SetFingerprintAuthorized();
@@ -266,7 +299,15 @@ index 57c23e6..8d4ff77 100644
  
    // Translate the verified wall-clock expiry into a monotonic tick deadline.
    // Reserve the gap between issued_at and now so a clock skew never inflates
-@@ -492,17 +556,12 @@ bool R0LicenseMonitor::ScheduleRegularHeartbeat() {
+@@ -468,6 +533,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   pending_alive_body_.clear();
+   pending_alive_sequence_ = 0;
+   consecutive_heartbeat_failures_ = 0;
++  heartbeat_network_down_since_tick_ = base::TimeTicks();
+ 
+   if (!ScheduleRegularHeartbeat()) {
+     HandleFatal("the signed license lease is already expired");
+@@ -492,17 +558,12 @@ bool R0LicenseMonitor::ScheduleRegularHeartbeat() {
  
  void R0LicenseMonitor::HeartbeatTick() {
    if (closing_ || !valid_) return;
@@ -288,7 +329,7 @@ index 57c23e6..8d4ff77 100644
    }
  }
  
-@@ -542,6 +601,9 @@ bool R0LicenseMonitor::BeginHeartbeat() {
+@@ -542,6 +603,9 @@ bool R0LicenseMonitor::BeginHeartbeat() {
                                                   kLeaseTrafficAnnotation);
    loader->AttachStringForUpload(pending_alive_body_, "application/json");
    loader->SetTimeoutDuration(kRequestTimeout);
@@ -298,7 +339,7 @@ index 57c23e6..8d4ff77 100644
    loader->DownloadToString(
        url_loader_factory_.get(),
        base::BindOnce(&R0LicenseMonitor::OnHeartbeatResponse,
-@@ -553,17 +615,43 @@ bool R0LicenseMonitor::BeginHeartbeat() {
+@@ -553,17 +617,41 @@ bool R0LicenseMonitor::BeginHeartbeat() {
  
  void R0LicenseMonitor::OnHeartbeatResponse(
      std::optional<std::string> body) {
@@ -324,16 +365,14 @@ index 57c23e6..8d4ff77 100644
 +                         http_status == 429 || http_status >= 500;
 +  if (retryable) {
 +    // Transient network/timeout/5xx: keep pending_alive_body so the next
-+    // retry re-sends the exact same JSON (protocol §8 idempotency), and
-+    // tolerate up to kMaxConsecutiveHeartbeatFailures consecutive failures.
++    // retry re-sends the exact same JSON (protocol §8 idempotency).
      ++consecutive_heartbeat_failures_;
 -    if (!ScheduleHeartbeatRetry()) {
 -      HandleFatal(
 -          "the heartbeat could not be renewed before signed expiry");
 -    }
-+    R0_LOG(ERROR) << "[r0_license] heartbeat failure #"
-+                  << consecutive_heartbeat_failures_ << "/"
-+                  << kMaxConsecutiveHeartbeatFailures
++    R0_LOG(ERROR) << "[r0_license] heartbeat transient failure #"
++                  << consecutive_heartbeat_failures_
 +                  << " (net_error=" << net_error
 +                  << " http_status=" << http_status << ")";
 +    ScheduleHeartbeatRetry();
@@ -349,7 +388,34 @@ index 57c23e6..8d4ff77 100644
      return;
    }
  
-@@ -663,15 +751,24 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+@@ -577,10 +665,14 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+ 
+   auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
+   if (!parsed) {
+-    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
+-                    pending_alive_body_.size());
+-    pending_alive_body_.clear();
+-    HandleFatal("the authorization service returned malformed JSON");
++    // An HTTP 200 login/error page from a gateway is not a revocation. Keep
++    // the idempotent request body and tolerate malformed JSON within the
++    // same continuous-outage window as transport failures.
++    ++consecutive_heartbeat_failures_;
++    R0_LOG(ERROR) << "[r0_license] heartbeat transient failure #"
++                  << consecutive_heartbeat_failures_
++                  << " (malformed JSON, http_status=" << http_status << ")";
++    ScheduleHeartbeatRetry();
+     return;
+   }
+ 
+@@ -641,6 +733,7 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+   heartbeat_seconds_ = heartbeat::NormalizeSeconds(
+       *heartbeat_opt, heartbeat_seconds_);
+   consecutive_heartbeat_failures_ = 0;
++  heartbeat_network_down_since_tick_ = base::TimeTicks();
+ 
+   const std::uint64_t max_remaining_ms =
+       verified.expires_at_unix_ms - verified.issued_at_unix_ms;
+@@ -663,15 +756,31 @@ void R0LicenseMonitor::OnHeartbeatResponse(
  
  bool R0LicenseMonitor::ScheduleHeartbeatRetry() {
    if (!valid_) return false;
@@ -360,16 +426,23 @@ index 57c23e6..8d4ff77 100644
 -      consecutive_heartbeat_failures_, heartbeat_seconds_, remaining_ms,
 -      RandomJitterPermille(heartbeat::kRetryJitterPermille));
 -  if (!plan.should_retry) return false;
-+  if (consecutive_heartbeat_failures_ >= kMaxConsecutiveHeartbeatFailures) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (heartbeat_network_down_since_tick_.is_null()) {
++    heartbeat_network_down_since_tick_ = now;
++  }
++  const base::TimeDelta outage = now - heartbeat_network_down_since_tick_;
++  if (outage >= kHeartbeatFailureWindow) {
 +    HandleFatal(base::StringPrintf(
-+        "the heartbeat failed %u consecutive times (network/timeout/5xx); "
-+        "renewal was not rejected by the server",
++        "heartbeat renewal failed continuously for %d seconds "
++        "(network/timeout/5xx/malformed JSON, attempts=%u); "
++        "renewal was not definitively rejected by the server",
++        static_cast<int>(outage.InSeconds()),
 +        consecutive_heartbeat_failures_));
 +    return false;
 +  }
 +  // Slowed exponential backoff (1s→2s→4s→8s, capped at 10s) with ±20%
 +  // jitter. Retries intentionally continue past the signed lease expiry;
-+  // only the consecutive failure cap or a definitive rejection terminates.
++  // only the continuous-outage window or a definitive rejection terminates.
 +  const unsigned int shift =
 +      std::min(consecutive_heartbeat_failures_ - 1, 3u);
 +  const std::int64_t backoff_ms = heartbeat::ApplyJitter(
@@ -382,7 +455,7 @@ index 57c23e6..8d4ff77 100644
        base::BindRepeating(&R0LicenseMonitor::HeartbeatTick,
                            weak_ptr_factory_.GetWeakPtr()));
    return true;
-@@ -731,7 +828,7 @@ void R0LicenseMonitor::OnEndResponse(std::optional<std::string> body) {
+@@ -731,7 +840,7 @@ void R0LicenseMonitor::OnEndResponse(std::optional<std::string> body) {
  }
  
  void R0LicenseMonitor::HandleFatal(const std::string& reason) {
@@ -391,7 +464,7 @@ index 57c23e6..8d4ff77 100644
    closing_ = true;
    valid_ = false;
    fatal_ = true;
-@@ -751,7 +848,7 @@ void R0LicenseMonitor::HandleFatal(const std::string& reason) {
+@@ -751,7 +860,7 @@ void R0LicenseMonitor::HandleFatal(const std::string& reason) {
        delay = base::Milliseconds(ms);
      }
    }
@@ -401,7 +474,7 @@ index 57c23e6..8d4ff77 100644
                  "fingerprints";
    content::GetUIThreadTaskRunner({})->PostDelayedTask(
 diff --git a/chrome/browser/r0_license/r0_license_monitor.h b/chrome/browser/r0_license/r0_license_monitor.h
-index 1506a51..534fdb0 100644
+index 1506a51..a967093 100644
 --- a/chrome/browser/r0_license/r0_license_monitor.h
 +++ b/chrome/browser/r0_license/r0_license_monitor.h
 @@ -29,7 +29,9 @@
@@ -443,9 +516,12 @@ index 1506a51..534fdb0 100644
  
    // Configuration.
    std::string api_base_;
-@@ -104,12 +115,16 @@ class R0LicenseMonitor {
+@@ -103,13 +114,19 @@ class R0LicenseMonitor {
+   // Heartbeat scheduling.
    int heartbeat_seconds_ = 10;
    unsigned int consecutive_heartbeat_failures_ = 0;
++  // Continuous transient-failure window (null after any successful renewal).
++  base::TimeTicks heartbeat_network_down_since_tick_;
    unsigned int start_retries_ = 0;
 +  // Start-phase tolerance window (null until the first retryable failure).
 +  base::TimeTicks start_deadline_tick_;

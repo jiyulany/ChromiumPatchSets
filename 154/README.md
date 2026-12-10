@@ -106,6 +106,11 @@ patchsets/154/
 │             按 lease_deadline_tick_ 判死。吊销类（valid=false、其他 4xx、
 │             JSON/验签异常）仍立即退出；alive 请求补 SetAllowHttpErrorResults
 │             并读取 http_status 区分吊销与瞬断
+│           * 补收编 (2026-12-07)：start 容错窗口由 60 秒放宽为 3 分钟；
+│             心跳由连续 10 次失败退出改为连续瞬断满 5 分钟才退出，
+│             任意一次成功清零 outage 时间戳。start/alive 的 HTTP 200
+│             损坏 JSON 均按网关/网络瞬断重试；start 仅在验签成功后
+│             清理 API Key 并复位窗口，避免损坏响应后用空 Key 重试
 │           * 分层修正 (2026-11-19)：fingerprint_manager.cc 的全部改动
 │             （platform_fp + 原 09 的 GetDeviceMemoryConfig lazy-init）
 │             统一收编在本补丁，08/09 不再共享文件，保证按 01→09

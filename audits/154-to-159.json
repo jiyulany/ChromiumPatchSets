@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "created_at": "2026-12-12",
+  "status": "static-audit-complete",
+  "source": {
+    "major": 154,
+    "manifest": "manifests/154.json",
+    "src_downstream": "1502d71bda09e202c18429b35fd4e82488d3e3d6",
+    "v8_downstream": "d90d0a2505263bd7af35ee588f56e3622eb389ff"
+  },
+  "target": {
+    "major": 159,
+    "chromium_version": "159.0.8154.105",
+    "repositories": {
+      "src": {
+        "base_commit": "6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e"
+      },
+      "v8": {
+        "deps_revision": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
+        "base_commit": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc"
+      }
+    }
+  },
+  "feature_registry": "registry/features.json",
+  "patchsets_base_commit": "027e3928b39917cd8d1d09fda03f66836ba151af",
+  "summary_counts": {
+    "retain": 6,
+    "adapt": 4,
+    "partial": 1,
+    "upstream-replaced": 0
+  },
+  "features": [
+    {
+      "id": "clearcote-legacy-core",
+      "decision": "adapt",
+      "upstream_equivalent": "not_found",
+      "summary": "159 未发现等价的指纹配置管理、跨进程分发和 API 覆盖层；原始大提交必须保留功能并进行语义适配，且不能重新引入已被下游 R0 授权替代的 JWT 路径。",
+      "evidence": [
+        "159 官方树不存在 third_party/blink/renderer/core/fingerprint/、net/ssl/network_persona.* 和 net/proxy_resolution/proxy_credentials_store.*。",
+        "159 全树未找到 FingerprintManager、fingerprint-config、fingerprint-json、NetworkPersonaPlan 或 ProxyCredentialsStore 的等价实现。",
+        "159 已删除 GetReducedAcceptLanguage 锚点，语言相关逻辑需要重新定位；不能机械重放原始提交。",
+        "规范化提交 18edba586be23 已删除 jwt_license 和 browser_main_loop.cc 的旧 JWT 逻辑，159 官方也没有这些自定义文件。"
+      ],
+      "required_actions": [
+        "Rebase 时优先人工审查原始 325cea9 的 51 个文件，不把无冲突视为语义正确。",
+        "保留配置管理与各消费面，按 159 API 和调用链适配语言、网络及 Blink 变化。",
+        "旧 JWT 相关变更只保留其被 R0 授权替代的历史结果，不把 JWT 实现重新带入 159。",
+        "在 Patch 导出前继续拆分原始 legacy 提交或为其建立更细的迁移审计映射。"
+      ]
+    },
+    {
+      "id": "r0-license-core",
+      "decision": "adapt",
+      "upstream_equivalent": "not_found",
+      "summary": "159 没有 R0 授权模块，需要保留并适配；旧 Patch 中针对 154 自定义 JWT 代码的删除 hunk 不应机械应用。",
+      "evidence": [
+        "159 官方不存在 chrome/browser/r0_license/，全树未找到 R0LicenseMonitor。",
+        "chrome_browser_main.cc 的 PostBrowserStart 和 PostMainMessageLoopRun 集成锚点仍存在。",
+        "159 不存在 154 的 jwt_license 文件及其 browser_main_loop.cc 自定义 JWT 代码块。",
+        "159 chrome/browser/BUILD.gn 的 core deps 未包含实现所需的 //services/network/public/cpp。"
+      ],
+      "required_actions": [
+        "基于 159 重新接入 R0 Start/Shutdown 生命周期和 GN sources/deps。",
+        "删除迁移结果中的旧 JWT 路径，但不为了套用 Patch 而重新引入旧代码。",
+        "保留 Windows、Linux、macOS 的平台实现边界和构建分流。"
+      ]
+    },
+    {
+      "id": "license-runtime-hardening",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "授权容错、日志控制和平台配置没有上游替代；在 R0 核心适配后按原提交顺序保留。",
+      "evidence": [
+        "159 未找到 R0_LICENSE_SILENT、start_deadline_tick_、kFatalExitDelay 等自定义实现。",
+        "NavigatorBase::platform() 的 159 入口语义与 154 保持一致。",
+        "EAT_STREAM_PARAMETERS、SimpleURLLoader、base::TimeDelta 和相关任务调度 API 在 159 仍存在。"
+      ],
+      "required_actions": [
+        "在 r0-license-core 之后按 start hardening、fatal handling、logging/platform 的顺序重放。",
+        "验证生产日志静默不会改变授权逻辑中的副作用。",
+        "执行网络瞬断、致命退出和 navigator.platform 配置回归。"
+      ]
+    },
+    {
+      "id": "fingerprint-authorization",
+      "decision": "adapt",
+      "upstream_equivalent": "not_found",
+      "summary": "159 没有指纹授权门控；门控依赖的自定义消费代码尚未迁移，且 content BUILD.gn 插入点已变化，需要随核心功能一起适配。",
+      "evidence": [
+        "159 不存在 content/browser/fingerprint_authorization.cc、content/public/browser/fingerprint_authorization.h 或 IsFingerprintAuthorized。",
+        "159 的 GetUserAgent、GetAcceptLangs、DNT 和 renderer command line 均为原生实现，没有 154 自定义消费块。",
+        "content/browser/BUILD.gn 在 find_request_manager.h 后新增 font_access 条目，154 Patch 的 first_party_sets 上下文已漂移。",
+        "渲染器授权提交与旧 cross/10 的 CDP 内容存在历史重叠，已在规范化历史中单列。"
+      ],
+      "required_actions": [
+        "先迁移基础配置消费代码，再接入授权门控，避免得到永远不生效的条件分支。",
+        "按 159 BUILD.gn 结构调整文件列表，并覆盖 renderer 配置透传及所有既有门控消费点。",
+        "保持 src 门控与 V8/CDP 提交边界清晰，不重复应用旧 cross/10。"
+      ]
+    },
+    {
+      "id": "startup-authorization",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "159 没有首窗等待授权机制，现有启动锚点仍存在；功能保留，但依赖 R0 和授权门控先行就绪。",
+      "evidence": [
+        "159 未找到 StartStartupWindowsWhenAuthorized 或 ShouldHoldStartupWindowsForLicenseGate。",
+        "cross/05 对 159 官方的静态 git apply --check 通过，PreMainMessageLoopRunImpl 和 browser_creator_->Start 锚点仍存在。",
+        "该功能依赖 license-runtime-hardening 提供的 HasFatalError。"
+      ],
+      "required_actions": [
+        "在授权核心、运行时容错和门控之后重放首窗逻辑。",
+        "确认授权失败路径能释放首窗挂起且不会重复创建主 RunLoop。"
+      ]
+    },
+    {
+      "id": "startup-banners",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "159 仍保留 no-sandbox 和缺少 Google API Key 的提示，未发现上游替代，两个精简改动均可保留。",
+      "evidence": [
+        "bad_flags_prompt.cc 的 kBadFlags 仍包含 kNoSandbox。",
+        "infobar_utils.cc 仍包含 google_apis::HasAPIKeyConfigured 检查和对应 infobar 创建逻辑。",
+        "cross/06 和 cross/07 对 159 官方的静态 git apply --check 均通过。"
+      ],
+      "required_actions": [
+        "保留两个独立提交并验证实际产品启动参数。",
+        "不要顺带抑制 159 新增的其他危险参数警告。"
+      ]
+    },
+    {
+      "id": "canvas-device-memory",
+      "decision": "partial",
+      "upstream_equivalent": "partial",
+      "summary": "159 已原生提供 deviceMemory 量化及 Device-Memory Client Hints 同源机制，但配置覆盖、授权门控和 Canvas 读回一致性仍需下游实现；现有 Patch 必须按 159 重写。",
+      "evidence": [
+        "159 navigator.deviceMemory、浏览器导航头和渲染器子资源头均使用 ApproximatedDeviceMemory 原生同源值。",
+        "159 原生提供 Device-Memory 和 sec-ch-device-memory，未发现配置值覆盖与 IsFingerprintAuthorized 门控。",
+        "159 的 Canvas2D getImageDataInternal、WillDraw 和相关类成员布局已发生明显变化，154 增量 hunk 不能直接套用。",
+        "a4e21a5bfc454 直接包含 fingerprint_authorization.h 并调用 IsFingerprintAuthorized，注册表已补充 fingerprint-authorization 依赖。"
+      ],
+      "required_actions": [
+        "保留上游原生 Device-Memory 机制，只移植配置覆盖和授权差异，避免重复实现已有基础设施。",
+        "按 159 Canvas2D 实现重新定位读回、离屏 Canvas 和绘制跟踪逻辑。",
+        "验证 navigator.deviceMemory、导航头和子资源头同源，以及未授权时全部回退原生值。"
+      ]
+    },
+    {
+      "id": "cdp-controls",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "159 V8 没有两个自定义 flag 或等价 Inspector/Parser 行为，三个 V8 文件的关键锚点仍存在；必须与 src 的 js-flags 传递配套迁移。",
+      "evidence": [
+        "159 V8 全树未找到 console_output_disabled 或 debugger_keyword_disabled。",
+        "flag-definitions.h 的 expose_inspector_scripts 插入锚点仍存在，ParseDebuggerStatement 官方实现保持可比。",
+        "v8-console.cc 虽有上游重构，但现有 22 个 console 方法入口仍可用于保留入口 guard。",
+        "src 通过 renderer 命令行逗号分隔的 js-flags 在 V8 初始化前传递两个 flag；缺失 V8 提交会产生 unrecognized flag 并使功能失效。"
+      ],
+      "required_actions": [
+        "单独 Rebase V8 的 d90d0a25052，并检查 guard 仍位于 console 方法入口。",
+        "保持 src 与 V8 flag 名称、逗号分隔和初始化前注入完全一致。",
+        "在同一次构建和运行验证中配套检查 src 与 V8，禁止只迁移其中一端。"
+      ]
+    },
+    {
+      "id": "windows-install-identity",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "159 没有安装身份 v2 容器及对应 DPAPI 文件实现，Windows 专属提交可保留并按依赖顺序重放。",
+      "evidence": [
+        "159 不存在 install_identity_win.cc 或 install-id-v2 等价实现。",
+        "windows/01 对 159 官方的静态 git apply --check 通过，crypt32.lib 插入锚点仍存在。",
+        "base::Uuid、base::WriteFile、DIR_LOCAL_APP_DATA 和 DPAPI 所需平台 API 仍存在。",
+        "windows/02 和 windows/03 依赖 01 创建文件，03 还依赖公共日志头。"
+      ],
+      "required_actions": [
+        "按 install identity base、v2 container、logging 的顺序重放。",
+        "保持损坏身份文件 fail-closed 语义及三平台构建分流。"
+      ]
+    },
+    {
+      "id": "windows-worker-icon",
+      "decision": "adapt",
+      "upstream_equivalent": "not_found",
+      "summary": "159 没有 Worker 数字角标，但 SetWindowIcon 已重构为共享应用图标与自有 badged 图标模型，154 的所有权处理不能直接迁移。",
+      "evidence": [
+        "159 未找到 worker-id 开关或 Worker 数字角标实现。",
+        "159 SetWindowIcon 使用 badged_icon_ 保存自有角标，非角标路径直接借用 GetAppIcon()。",
+        "旧实现中的 icon_handle_ 模型已不存在，直接照搬可能重新引入销毁共享应用图标的问题。",
+        "Profile 图标版本号和 IconUtil::CreateHICONFromSkBitmap 等相关机制仍存在。"
+      ],
+      "required_actions": [
+        "按 159 badged_icon_ 和共享 GetAppIcon() 所有权模型人工适配 Worker 图标提交。",
+        "覆盖 badged/non-badged、多 Profile 变化和无 worker-id 的原生路径。",
+        "保留必要的 Profile 图标版本升级，确保快捷方式图标刷新。"
+      ]
+    },
+    {
+      "id": "windows-branding-assets",
+      "decision": "retain",
+      "upstream_equivalent": "not_found",
+      "summary": "159 两个官方图标与 154 官方 blob 相同，自定义图标仍需作为独立二进制资源提交重放。",
+      "evidence": [
+        "chromium.ico 和 mini_installer.ico 的新旧官方 blob 分别相同，未发生上游资源替代。",
+        "154 快照中的两个自定义 ICO 与官方 blob 不同，且已与规范化提交 1502d71bda09e 对应。",
+        "159 的 chrome_dll.rc、chrome_exe.rc 和 mini_installer.rc 资源引用路径仍存在。"
+      ],
+      "required_actions": [
+        "从已验证快照或品牌资源重放两个 ICO，不使用不完整的旧 all-in-one Patch。",
+        "同时验证浏览器与安装包资源，并协调 Profile 图标版本升级。"
+      ]
+    }
+  ],
+  "cross_repository_constraints": [
+    "src 的 cdp_fp 配置与 V8 两个 flag 必须在同一组下游提交和构建中存在。",
+    "V8 基线必须等于 159 DEPS 的 v8_revision=ac27cdef9f6b34eb0df0842974001cc4fcca4dbc。",
+    "不得把 V8 子仓库 gitlink 变化作为普通 src 功能提交。",
+    "src 与 V8 Rebase 完成后必须执行 git range-diff 和配套运行回归。"
+  ],
+  "registry_updates": [
+    {
+      "feature": "canvas-device-memory",
+      "change": "dependencies 增加 fingerprint-authorization",
+      "reason": "a4e21a5bfc454 直接包含 fingerprint_authorization.h 并调用 IsFingerprintAuthorized。"
+    }
+  ],
+  "validation": {
+    "static_upstream_checks": "passed",
+    "registry_dependency_checks": "pending",
+    "rebase": "not_started",
+    "range_diff": "not_run",
+    "build": "not_run",
+    "runtime_features": "not_run"
+  },
+  "notes": [
+    "本审计只证明静态上游等价性和迁移风险，不证明 Rebase、编译或运行已经通过。",
+    "git apply --check 仅用于部分低耦合改动的辅助证据，不作为语义正确性的唯一依据。",
+    "现有 154 Patch 资产不能完整重建 legacy 核心，正式迁移输入是规范化 Git 历史与完整快照。"
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "major": 154,
+  "chromium_version": "154.0.8033.0",
+  "status": "normalized-windows",
+  "feature_registry": "registry/features.json",
+  "patchsets_base_commit": "73ded15f91442a1170bae788c30b8e020e85e232",
+  "patch_export_status": "pending",
+  "repositories": {
+    "src": {
+      "path": "src",
+      "upstream_ref": "origin/main",
+      "base_commit": "bbbfd22b56d9df22e578e9faf55b286714b7303c",
+      "legacy_downstream_commit": "325cea974198c8a6ecd931598856c0a63ec8c230",
+      "snapshot_commit": "bf6849b8c30f95fedbe908becac86bf643e7d8c9",
+      "downstream_branch": "prepare/clearcote-154",
+      "downstream_tip": "1502d71bda09e202c18429b35fd4e82488d3e3d6",
+      "downstream_tree": "188bcb87ce08553312a9ad154f30ecf281c970d6",
+      "custom_commit_count": 16,
+      "normalized_commit_count": 15
+    },
+    "v8": {
+      "path": "src/v8",
+      "deps_revision": "98474c49f473e27af0391018a79d9a9ed64b54e2",
+      "base_commit": "98474c49f473e27af0391018a79d9a9ed64b54e2",
+      "snapshot_commit": "2b9773c4c6269b5d2dc4d1f326f1900be60b0e43",
+      "downstream_branch": "prepare/clearcote-154",
+      "downstream_tip": "d90d0a2505263bd7af35ee588f56e3622eb389ff",
+      "downstream_tree": "794554c7ecf0699c95920ac1771486acc8ce5f75",
+      "custom_commit_count": 1,
+      "normalized_commit_count": 1
+    }
+  },
+  "series": {
+    "src": {},
+    "v8": {}
+  },
+  "validation": {
+    "windows": {
+      "patch_rebuild": "pending",
+      "tree_matches_snapshot": "passed",
+      "build": "not_run",
+      "features": "pending",
+      "verified_at": null
+    },
+    "linux": {
+      "patch_rebuild": "pending",
+      "tree_matches_snapshot": "not_applicable",
+      "build": "not_run",
+      "features": "pending",
+      "verified_at": null
+    },
+    "macos": {
+      "patch_rebuild": "pending",
+      "tree_matches_snapshot": "not_applicable",
+      "build": "not_run",
+      "features": "pending",
+      "verified_at": null
+    }
+  }
+}

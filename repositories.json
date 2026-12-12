@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "repositories": {
+    "src": {
+      "path": "src",
+      "upstream_url": "https://chromium.googlesource.com/chromium/src.git",
+      "customized": true
+    },
+    "v8": {
+      "path": "src/v8",
+      "upstream_url": "https://chromium.googlesource.com/v8/v8.git",
+      "deps_variable": "v8_revision",
+      "customized": true
+    }
+  }
+}

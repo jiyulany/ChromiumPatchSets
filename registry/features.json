@@ -1,0 +1,167 @@
+{
+  "schema_version": 1,
+  "features": [
+    {
+      "id": "clearcote-legacy-core",
+      "name": "154 原始核心定制",
+      "status": "legacy",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": [],
+      "legacy_commits": [
+        {
+          "repository": "src",
+          "commit": "325cea974198c8a6ecd931598856c0a63ec8c230"
+        }
+      ],
+      "dependencies": [],
+      "validation": [
+        "manual/browser-startup-smoke",
+        "manual/core-fingerprint-regression"
+      ]
+    },
+    {
+      "id": "r0-license-core",
+      "name": "R0 授权核心迁移",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": ["src/common/clearcote-base"],
+      "dependencies": ["clearcote-legacy-core"],
+      "validation": [
+        "manual/license-start-success",
+        "manual/license-start-rejected"
+      ]
+    },
+    {
+      "id": "license-runtime-hardening",
+      "name": "授权运行时容错与平台配置",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": [
+        "src/common/r0-license-start-hardening",
+        "src/common/r0-fatal-handling",
+        "src/common/license-logging-and-platform"
+      ],
+      "dependencies": ["r0-license-core"],
+      "validation": [
+        "manual/license-transient-network-failure",
+        "manual/license-fatal-exit-controls",
+        "manual/production-log-silence",
+        "manual/navigator-platform-config"
+      ]
+    },
+    {
+      "id": "fingerprint-authorization",
+      "name": "指纹配置授权门控",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": [
+        "src/common/fingerprint-license-gate",
+        "src/common/fingerprint-renderer-license-gate"
+      ],
+      "dependencies": ["r0-license-core"],
+      "validation": [
+        "manual/unauthorized-renderer-remains-stock",
+        "manual/authorized-renderer-receives-config"
+      ]
+    },
+    {
+      "id": "startup-authorization",
+      "name": "首窗授权同步",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": ["src/common/startup-window-license-gate"],
+      "dependencies": [
+        "fingerprint-authorization",
+        "license-runtime-hardening"
+      ],
+      "validation": [
+        "manual/first-window-waits-for-authorization",
+        "manual/fatal-authorization-releases-startup-hold"
+      ]
+    },
+    {
+      "id": "startup-banners",
+      "name": "启动提示精简",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": [
+        "src/common/no-sandbox-banner",
+        "src/common/google-api-keys-banner"
+      ],
+      "dependencies": [],
+      "validation": [
+        "manual/no-sandbox-startup-banner",
+        "manual/missing-api-keys-startup-banner"
+      ]
+    },
+    {
+      "id": "canvas-device-memory",
+      "name": "Canvas 与 Device Memory 一致性",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": ["src/common/canvas-device-memory"],
+      "dependencies": [
+        "clearcote-legacy-core",
+        "license-runtime-hardening"
+      ],
+      "validation": [
+        "manual/canvas-roundtrip-regression",
+        "manual/offscreen-canvas-regression",
+        "manual/device-memory-client-hints"
+      ]
+    },
+    {
+      "id": "cdp-controls",
+      "name": "CDP 渲染与 Inspector 控制",
+      "status": "active",
+      "platforms": ["windows", "linux", "macos"],
+      "patch_keys": ["v8/common/cdp-inspector-controls"],
+      "dependencies": ["clearcote-legacy-core"],
+      "validation": [
+        "manual/cdp-default-disabled",
+        "manual/cdp-configured-renderer-flags"
+      ]
+    },
+    {
+      "id": "windows-install-identity",
+      "name": "Windows 安装身份",
+      "status": "active",
+      "platforms": ["windows"],
+      "patch_keys": [
+        "src/windows/install-identity-base",
+        "src/windows/install-identity-v2",
+        "src/windows/install-identity-logging"
+      ],
+      "dependencies": ["r0-license-core"],
+      "validation": [
+        "manual/install-id-v2-create-and-read",
+        "manual/install-id-legacy-migration",
+        "manual/install-id-production-log-silence"
+      ]
+    },
+    {
+      "id": "windows-worker-icon",
+      "name": "Windows Worker 图标",
+      "status": "active",
+      "platforms": ["windows"],
+      "patch_keys": ["src/windows/worker-icon"],
+      "dependencies": [],
+      "validation": [
+        "manual/worker-id-icon-variants",
+        "manual/worker-id-default-icon"
+      ]
+    },
+    {
+      "id": "windows-branding-assets",
+      "name": "Windows 品牌图标资源",
+      "status": "active",
+      "platforms": ["windows"],
+      "patch_keys": ["src/windows/branding-icon-assets"],
+      "dependencies": [],
+      "validation": [
+        "manual/chromium-icon-resource",
+        "manual/mini-installer-icon-resource"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+From 16d9dd64501515cbe4187d4ae35567265b2e5587 Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sun, 13 Dec 2026 23:34:29 +0800
+Subject: [PATCH] fingerprint: keep canvas readback backend stable
+
+
+diff --git a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+index 3f17e39af928624cff0b94b3a063836ce1235e51..4e0a56c3801dd473e1ad5cd60687a0ba33fac50f 100644
+--- a/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
++++ b/third_party/blink/renderer/modules/canvas/canvas2d/base_rendering_context_2d.cc
+@@ -1454,14 +1454,20 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+     }
+   }
+ 
++  const bool canvas_fingerprint_enabled =
++      FingerprintManager::GetInstance()->IsEnabled();
++
+   // The default behavior before the willReadFrequently feature existed:
+   // Accelerated canvases fall back to CPU when there is a readback.
+   if (will_read_frequently_value ==
+       CanvasContextCreationAttributesCore::WillReadFrequently::kUndefined) {
+     // GetImageData is faster in Unaccelerated canvases.
+     // In Desynchronized canvas disabling the acceleration will break
+-    // putImageData: crbug.com/1112060.
+-    if (IsAccelerated() && !IsDesynchronized()) {
++    // putImageData: crbug.com/1112060. Canvas fingerprint readback must also
++    // keep the same backend: switching from GPU to CPU changes unpremultiplied
++    // rounding and makes repeated toDataURL() results unstable.
++    if (IsAccelerated() && !IsDesynchronized() &&
++        !canvas_fingerprint_enabled) {
+       read_count_++;
+       if (read_count_ >= kFallbackToCPUAfterReadbacks ||
+           ShouldDisableAccelerationBecauseOfReadback()) {
+@@ -1539,9 +1545,7 @@ ImageData* BaseRenderingContext2D::getImageDataInternal(
+   // ============================================================
+   
+   if (image_data && !exception_state.HadException()) {
+-    bool is_enabled = FingerprintManager::GetInstance()->IsEnabled();
+-    
+-    if (is_enabled) {
++    if (canvas_fingerprint_enabled) {
+       CanvasConfig config = 
+           FingerprintManager::GetInstance()->GetConfig();
+       
+-- 
+2.46.0.windows.1
+

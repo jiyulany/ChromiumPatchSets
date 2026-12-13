@@ -2,7 +2,7 @@
 
 > 记录日期：2026-12-13
 >
-> 状态：源码迁移、Release 编译、未授权基线回归和补丁干净重建均已验证。后续人工指纹测试“大致通过”，但 Canvas 仍有问题，因此本目录是当前检查点，不是最终全功能验收版本。
+> 状态：源码迁移、Release 编译、未授权基线回归、Canvas 修复和 21 个补丁的干净重建均已验证。完整功能注册表尚未全量验收，Linux/macOS 也未构建验证。
 
 ## 1. 固定版本和提交
 
@@ -18,9 +18,9 @@
 | 新 Chromium | `159.0.8154.105` |
 | 新 `src` 官方基线 | `6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e` |
 | 当前开发分支 | `custom-159` |
-| 当前自定义 tip | `b701a02438076c15622a1bba13b21feedab73feb` |
-| 当前自定义提交数 | 20 |
-| 当前 tracked 源码 tree | `a4a8bdf0077b93448a97be27c6f13998d2d0c8da` |
+| 当前自定义 tip | `16d9dd64501515cbe4187d4ae35567265b2e5587` |
+| 当前自定义提交数 | 21 |
+| 当前 tracked 源码 tree | `f052b3bbd057a76ef5aa711c6ee8fb497031e0a3` |
 | 159 DEPS 的 V8 基线 | `ac27cdef9f6b34eb0df0842974001cc4fcca4dbc` |
 
 以上 SHA 是复现依据。分支名和 Chromium major 版本号不能代替精确 commit。
@@ -68,7 +68,7 @@ Rebase 完成后，16 个提交被重放到 159 基线，迁移分支 tip 为 `0
 - `8a7805671a0efaea51736628a2ab02c06601a079`：适配 ICU locale API。
 - `b701a02438076c15622a1bba13b21feedab73feb`：删除已失效头文件引用。
 
-最终从 `43431d5...` 建立 `custom-159` 并提交后三项适配，形成 20 个自定义提交。
+最初从 `43431d5...` 建立 `custom-159` 并提交后三项适配，形成 20 个自定义提交。之后增加 `16d9dd64501515cbe4187d4ae35567265b2e5587` 修复 Canvas 读回稳定性，当前共 21 个自定义提交。
 
 ## 4. 159 的语义和编译适配
 
@@ -109,25 +109,26 @@ content/public/browser/reduce_accept_language_utils.h
 f:\chromium\chromium-latest\build_chrome.bat
 ```
 
-最终成功的 Release 构建使用 `-j 16`，最后一次增量结果：
+首次完整 Release 构建使用 `-j 16`，当时最后一次增量结果：
 
 ```text
 15m37.42s Build Succeeded: 2422 steps - 2.58/s
 ```
 
-产物：
+Canvas 修复后使用 `-j 28` 再次构建，增量结果为 `1m30.01s Build Succeeded: 48 steps`。最新产物：
 
 - `src/out/Release/chrome.exe`
 - 版本：`159.0.8154.105`
-- 时间：`2026/12/13 20:41:37`
+- 时间：`2026/12/13 23:29:11`
 
 实际遇到的问题：
 
 | 问题 | 原因和处理 |
 |---|---|
-| 32 并发触发 `LLVM ERROR: out of memory` | 出现在官方 `quota_manager_host.cc` 编译，先降到 16 后成功。后来脚本改为 28，但该并发尚未重新用于此次已验证二进制。 |
+| 32 并发触发 `LLVM ERROR: out of memory` | 出现在官方 `quota_manager_host.cc` 编译，先降到 16 后成功。后续 28 并发的 Canvas 增量构建已成功。 |
 | RC 报 `FileNotFoundError: [WinError 2]` | 沙箱阻止 `reg.exe`，导致 SDK 环境生成不完整；在沙箱外重新生成 `out/Release` 后 RC 和完整构建通过。 |
 | 缺少 `reduce_accept_language_utils.h` | 159 已移除该头文件；删除无用 include，而不是恢复旧文件。 |
+| 浏览器未关闭时生成 V8 snapshot 失败 | `WriteFile of 714024 snapshot has failed` 是运行文件被占用；关闭测试浏览器后重新执行同一 BAT，48 steps 构建成功。 |
 | Node 测试脚本最初有语法/模块问题 | 属于测试脚本问题，最终使用 `.cjs` 完成测试，没有因此修改 Chromium 源码。 |
 
 ## 6. 运行时验证状态和限制
@@ -145,23 +146,28 @@ f:\chromium\chromium-latest\build_chrome.bat
 
 这证明未授权路径没有提前应用配置，并保持官方 Chromium 行为。
 
-### 后续人工验证
+### Canvas 授权验证和修复
 
-用户反馈指纹验证“大致通过”，但 Canvas 仍有问题。当前只能记录为部分通过，不能据此认定：
+用户提供的 `browserscan_canvas_unstable_rebuild.html` 在旧二进制中稳定复现：第一次 `toDataURL()` 长度为 `12362`，第二、第三次为 `12358`。直接连续 `getImageData()` 也有 150 个字节差异，而 `willReadFrequently: true` 下差异为 0。
 
-- Canvas 全路径通过；
-- 所有授权功能均通过；
-- Linux/macOS 已通过。
+根因是第二次读回触发 GPU→CPU 回退，透明文字像素的反预乘舍入发生变化。修复是在 Canvas 指纹启用时保持原读回后端；未授权或未启用 Canvas 指纹时仍执行官方回退逻辑。源码提交为 `16d9dd64501515cbe4187d4ae35567265b2e5587`。
 
-修复 Canvas 后必须重新检查 `toDataURL()`、`getImageData()`、不同尺寸和重复读取的一致性，同时重复未授权对照测试。
+修复后验证结果：
 
-R0 是唯一授权路径，不恢复 JWT。测试 BAT 和配置不得提交真实 API Key 到公共补丁仓库。
+- 还原页显示 `stable`，默认 GPU 路径连续 5 组均为 `12362 → 12362 → 12362`。
+- 默认 GPU 路径连续 `getImageData()` 的像素差异均为 0。
+- `willReadFrequently: true` 的 CPU 路径重复编码一致。
+- OffscreenCanvas 连续 `getImageData()` 差异为 0，两次 `convertToBlob()` 的大小和 SHA-256 完全一致。
+- 无配置页面为 `12342 → 12342` 且显示 `stable`；授权配置为 `12362 → 12362`，说明噪声仍生效且输出稳定。
+- 修复后的未授权 11 项对照全部通过，Canvas hash 仍与官方基线一致。
+
+完整功能注册表和 Linux/macOS 仍未全量验证。R0 是唯一授权路径，不恢复 JWT。测试 BAT 和配置不得提交真实 API Key 到公共补丁仓库。
 
 ## 7. 本目录补丁内容和重建证据
 
 ```text
 159/
-├─ patches/src/common/       # 15 个通用 src 提交
+├─ patches/src/common/       # 16 个通用 src 提交
 ├─ patches/src/windows/      # 5 个 Windows 专属提交，含二进制图标
 ├─ series/src/common.series
 ├─ series/src/windows.series
@@ -177,27 +183,22 @@ R0 是唯一授权路径，不恢复 JWT。测试 BAT 和配置不得提交真�
 - `third_party/jsoncpp/src/`；
 - 测试 BAT 中的凭据和本机 Profile。
 
-验证时在独立 worktree 的精确官方基线 `6bec2fc...` 上，先逐行读取 `common.series`，再读取 `windows.series`，对每个条目执行 `git am --3way`。20 个补丁全部无冲突应用。
+验证时在独立 worktree 的精确官方基线 `6bec2fc...` 上，先逐行读取 `common.series`，再读取 `windows.series`，对每个条目执行 `git am --3way`。21 个补丁全部无冲突应用。
 
 验证结果：
 
 | 项目 | 值 |
 |---|---|
-| 验证分支 | `verify/patch-rebuild-159` |
-| 重建 tip | `5f4c19e758bceef1cd918a667c6cca9d011a63e3` |
-| 重建提交数 | 20 |
-| 重建 tree | `a4a8bdf0077b93448a97be27c6f13998d2d0c8da` |
+| 验证分支 | `verify/patch-rebuild-159-canvas` |
+| 重建 tip | `3a480ae09acf8aa73bbe1cd6e3819b9552b53634` |
+| 重建提交数 | 21 |
+| 重建 tree | `f052b3bbd057a76ef5aa711c6ee8fb497031e0a3` |
 | 与 `custom-159` tree 比较 | 完全一致 |
 
 common/Windows 分组应用会改变不同平台提交的相对顺序，因此重建 commit SHA 与 `custom-159` 不同；最终 tracked tree 相同才是本次等价性判断依据。
 
-## 8. Canvas 修复后的更新要求
+## 8. 后续版本迁移要求
 
-Canvas 修复应成为新的独立源码提交，不直接手改本目录已有 patch。验证完成后：
+Canvas 修复已经作为独立源码提交导出，并完成编译、授权/未授权运行回归和完整补丁重建。后续 160/161 应从 `16d9dd64501515cbe4187d4ae35567265b2e5587` 或更新的已验证 159 tip 迁移，不再使用旧的 20 提交检查点，也不从 154 原始大提交重新开始。
 
-1. 更新 `custom-159` tip 和自定义提交数。
-2. 重新导出受影响的 patch/series，避免新旧补丁残留。
-3. 更新 `manifest.json` 的 tip、tree 和验证结果。
-4. 再次从干净官方基线执行完整 `git am` 重建。
-5. 将本文件状态从“Canvas 待修复”改为实际测试结果。
-6. 后续 160/161 从修复并验证后的 159 分支迁移，不带着已知问题盲目升级。
+迁移后必须重复 Canvas 默认 GPU、CPU、OffscreenCanvas 和未授权基线测试，确认新版没有重新引入读回后端切换导致的不稳定。

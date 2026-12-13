@@ -24,16 +24,16 @@
 | 项目 | 值 |
 |---|---|
 | 159 官方基线 | `6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e` |
-| `custom-159` tip | `b701a02438076c15622a1bba13b21feedab73feb` |
-| 自定义提交数 | 20 |
-| tracked 源码 tree | `a4a8bdf0077b93448a97be27c6f13998d2d0c8da` |
+| `custom-159` tip | `16d9dd64501515cbe4187d4ae35567265b2e5587` |
+| 自定义提交数 | 21 |
+| tracked 源码 tree | `f052b3bbd057a76ef5aa711c6ee8fb497031e0a3` |
 | Chromium 版本 | `159.0.8154.105` |
-| Release 构建 | 成功 |
-| 补丁干净重建 | 20 个补丁全部应用成功，tree 与 `custom-159` 一致 |
+| Release 构建 | 成功，Canvas 修复增量构建为 48 steps |
+| 补丁干净重建 | 21 个补丁全部应用成功，tree 与 `custom-159` 一致 |
 | 未授权对照测试 | 11 项通过 |
-| 授权人工测试 | 大致通过，Canvas 仍有问题，状态为部分通过 |
+| Canvas 验证 | 默认 GPU、CPU、OffscreenCanvas 重复读回和编码均稳定 |
 
-当前不是最终全功能验收状态。应先修复并验证 Canvas，再把 159 作为 160 的迁移输入；不要带着已知问题连续升级。
+Canvas 已知问题已修复并完成运行时回归；完整功能注册表仍不是全量验收状态。后续 160 应从当前已修复的 159 tip 迁移，不再从 154 原始提交开始。
 
 ## 3. 版本归档结构
 
@@ -46,7 +46,7 @@ f:\chromium\patchsets\
 ├─ repositories.json
 ├─ 154\                         # 旧版历史资产
 └─ 159\
-   ├─ patches\src\common\       # 15 个通用提交
+   ├─ patches\src\common\       # 16 个通用提交
    ├─ patches\src\windows\      # 5 个 Windows 专属提交
    ├─ series\src\common.series
    ├─ series\src\windows.series
@@ -88,7 +88,7 @@ git switch -c migrate/src-154-to-159 refs/remotes/legacy/prepare-clearcote-154
 git rebase --onto $NewBase $OldBase
 ```
 
-16 个提交重放到 159 后，再增加 1 个平台支持提交和 3 个 Chromium 159 编译适配提交，最终形成 `custom-159` 的 20 个提交。
+16 个提交重放到 159 后，再增加 1 个平台支持提交和 3 个 Chromium 159 编译适配提交，最初形成 20 个提交。随后通过 `16d9dd64501515cbe4187d4ae35567265b2e5587` 修复 Canvas 读回后端切换导致的不稳定，当前共 21 个自定义提交。
 
 ### 4.3 本次必须做的语义适配
 
@@ -196,7 +196,7 @@ git diff --check "$NewBase..HEAD"
 f:\chromium\chromium-latest\build_chrome.bat
 ```
 
-当前脚本并发为 `-j 28`。编译内存不足时降低并发，不把 OOM 误判为源码错误；159 已验证二进制实际由 `-j 16` 构建成功。
+当前脚本并发为 `-j 28`。编译内存不足时降低并发，不把 OOM 误判为源码错误；159 首次完整构建由 `-j 16` 完成，Canvas 修复的 48-step 增量构建也已由 `-j 28` 验证成功。
 
 至少验证：
 

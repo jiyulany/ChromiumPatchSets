@@ -1,0 +1,713 @@
+From 7ea298b4fed5ff03bb846c356f623c8aa86f57b8 Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sat, 12 Dec 2026 17:38:46 +0800
+Subject: [PATCH] r0-license: add silent logs and platform configuration
+
+Patch-Key: src/common/license-logging-and-platform
+
+Source: patchsets/154/cross\08-silent-logs-and-platform-fp.patch
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index aae6ca78b139e37bed3e76181e624a5305a39a49..2898311e9ed28102fe6f6a08a95d2eec23d47a1f 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -60,6 +60,14 @@ if (is_win) {
+ assert(!is_fuchsia, "Fuchsia shouldn't use anything in //chrome")
+ 
+ declare_args() {
++  # ★ r0_license: strip all authorization-diagnostics logging from the
++  # binary (R0_LOG/R0_PLOG expand to nothing, log strings are removed at
++  # compile time). Keep false for developer/test builds — the logs are the
++  # primary debugging channel for lease failures. Set true only for
++  # production/release builds so the log text cannot be used to locate the
++  # authorization gate in the binary.
++  r0_license_silent_logs = false
++
+   # You can set the variable 'use_official_enterprise_connectors_api_keys' to
+   # true to use the Google-internal file containing official API keys
+   # for enterprise connector partners even in a developer build.  Setting this
+@@ -1015,6 +1023,7 @@ source_set("core") {
+     "r0_license/install_identity_win.cc",
+     "r0_license/r0_license_monitor.cc",
+     "r0_license/r0_license_monitor.h",
++    "r0_license/r0_log.h",
+     "chrome_content_browser_client_binder_policies.cc",
+     "chrome_content_browser_client_binder_policies.h",
+     "chrome_content_browser_client_navigation_throttles.cc",
+@@ -1050,6 +1059,11 @@ source_set("core") {
+     defines += [ "USE_OFFICIAL_ENTERPRISE_CONNECTORS_API_KEYS=1" ]
+   }
+ 
++  # ★ r0_license: compile out authorization diagnostics (see r0_log.h).
++  if (r0_license_silent_logs) {
++    defines += [ "R0_LICENSE_SILENT" ]
++  }
++
+   deps = [
+     ":active_use_util",
+     ":after_startup_task_utils",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index 898148b07bece39aa7fe1c0a08103c6777b3a0e3..ecd03f8f00831a0bd7e2af363d2eafdd7944c2c0 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/browser_process_impl.h"
+ #include "chrome/browser/chrome_browser_main_extra_parts.h"
+ #include "chrome/browser/r0_license/r0_license_monitor.h"  // ★ Fingerprint
++#include "chrome/browser/r0_license/r0_log.h"  // ★ Fingerprint: silent logs
+ #include "chrome/browser/component_updater/registration.h"
+ #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+ #include "chrome/browser/enterprise/chrome_browser_main_extra_parts_enterprise.h"
+@@ -1862,10 +1863,10 @@ void StartStartupWindowsWhenAuthorized(
+     return;
+   }
+   const bool gate_open = content::IsFingerprintAuthorized();
+-  LOG(INFO) << "[r0_license] creating initial browser windows ("
+-            << (gate_open ? "fingerprint gate open"
+-                          : "authorization failed; stock fingerprints")
+-            << ")";
++  R0_LOG(INFO) << "[r0_license] creating initial browser windows ("
++               << (gate_open ? "fingerprint gate open"
++                             : "authorization failed; stock fingerprints")
++               << ")";
+   // Mirrors the non-deferred call site below, including its side effects.
+   if (creator->Start(*base::CommandLine::ForCurrentProcess(), base::FilePath(),
+                      profile_info, last_opened_profiles)) {
+diff --git a/chrome/browser/r0_license/r0_license_monitor.cc b/chrome/browser/r0_license/r0_license_monitor.cc
+index 5a0b1e0afa91fb62c1f8ec3b66e112bc88fac2ed..1d0f014a0928b130075dc82be589c3681c2e18ad 100644
+--- a/chrome/browser/r0_license/r0_license_monitor.cc
++++ b/chrome/browser/r0_license/r0_license_monitor.cc
+@@ -36,18 +36,23 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/net/profile_network_context_service.h"
+ #include "chrome/browser/net/profile_network_context_service_factory.h"
++#include "chrome/browser/net/system_network_context_manager.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "chrome/browser/profiles/profile_manager.h"
+ #include "chrome/browser/r0_license/auth_build_config.h"
+ #include "chrome/browser/r0_license/heartbeat_schedule.h"
+ #include "chrome/browser/r0_license/install_identity.h"
++#include "chrome/browser/r0_license/r0_log.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/fingerprint_authorization.h"
++#include "content/public/browser/network_service_instance.h"
+ #include "net/base/load_flags.h"
+ #include "net/base/net_errors.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+ #include "services/network/public/cpp/resource_request.h"
+ #include "services/network/public/cpp/simple_url_loader.h"
++#include "services/network/public/cpp/wrapper_shared_url_loader_factory.h"
++#include "services/network/public/mojom/url_loader_factory.mojom.h"
+ #include "services/network/public/mojom/url_response_head.mojom.h"
+ #include "third_party/boringssl/src/include/openssl/crypto.h"
+ #include "url/gurl.h"
+@@ -69,8 +74,22 @@ constexpr char kAlivePath[] = "/api/v1/client/api-key-leases/alive";
+ constexpr char kEndPath[] = "/api/v1/client/api-key-leases/end";
+ 
+ // Network and timing.
+-constexpr int kMaxStartRetries = 3;            // start only.
+ constexpr int kMaxInitAttempts = 80;           // ~20 s wait for URL factory.
++// Start-phase tolerance for transient network/proxy failures (2026-12-07):
++// keep retrying for up to kStartRetryWindow with slowed backoff. A single
++// successful lease start inside the window keeps the browser running, so a
++// briefly unavailable proxy does not terminate the process. Only a full
++// window without one success is fatal. Definitive server rejections (4xx,
++// valid=false) are never tolerated.
++constexpr base::TimeDelta kStartRetryWindow = base::Minutes(3);
++constexpr base::TimeDelta kStartRetryDelayCap = base::Seconds(10);
++// Heartbeat-phase tolerance for transient failures (2026-12-07): network
++// errors, timeouts, 408/429/5xx responses and malformed JSON retry with
++// slowed backoff for up to kHeartbeatFailureWindow, even past the signed
++// lease expiry; any single successful renewal resets the outage timestamp.
++// Definitive rejections (valid=false, other 4xx, bad token signature) are
++// never tolerated and still terminate immediately.
++constexpr base::TimeDelta kHeartbeatFailureWindow = base::Minutes(5);
+ // Keep the pre-authorization window small: every renderer spawned before the
+ // lease completes runs with stock fingerprints for its whole lifetime, so the
+ // first lease attempt should go out as soon as the main loop is up.
+@@ -190,7 +209,12 @@ void R0LicenseMonitor::Shutdown() {
+ 
+ void R0LicenseMonitor::TryInit(int attempt) {
+   if (closing_) return;
+-  if (!g_browser_process || !g_browser_process->shared_url_loader_factory()) {
++  const bool deps_ready = g_browser_process &&
++                          g_browser_process->system_network_context_manager();
++  if (deps_ready) {
++    EnsureDirectUrlLoaderFactory();
++  }
++  if (!deps_ready || !url_loader_factory_) {
+     if (attempt < kMaxInitAttempts) {
+       init_retry_timer_.Start(
+           FROM_HERE, kInitPollInterval,
+@@ -204,6 +228,37 @@ void R0LicenseMonitor::TryInit(int attempt) {
+   InitOnUiThread();
+ }
+ 
++void R0LicenseMonitor::EnsureDirectUrlLoaderFactory() {
++  if (url_loader_factory_) return;
++
++  // Dedicated NetworkContext WITHOUT any proxy configuration. Per
++  // network_context.mojom, a context created with neither
++  // |initial_proxy_config| nor |proxy_config_client_request| never uses a
++  // proxy. r0 lease traffic therefore always rides the machine's direct
++  // network, unaffected by --proxy-server, PAC or system proxy settings
++  // applied to the main browser contexts.
++  network::mojom::NetworkContextParamsPtr context_params =
++      g_browser_process->system_network_context_manager()
++          ->CreateDefaultNetworkContextParams();
++  direct_network_context_.reset();
++  content::CreateNetworkContextInNetworkService(
++      direct_network_context_.BindNewPipeAndPassReceiver(),
++      std::move(context_params));
++
++  mojo::PendingRemote<network::mojom::URLLoaderFactory> factory_remote;
++  network::mojom::URLLoaderFactoryParamsPtr factory_params =
++      network::mojom::URLLoaderFactoryParams::New();
++  factory_params->process_id = network::OriginatingProcessId::browser();
++  factory_params->is_trusted = true;
++  direct_network_context_->CreateURLLoaderFactory(
++      factory_remote.InitWithNewPipeAndPassReceiver(),
++      std::move(factory_params));
++
++  url_loader_factory_ = network::SharedURLLoaderFactory::Create(
++      std::make_unique<network::WrapperPendingSharedURLLoaderFactory>(
++          std::move(factory_remote)));
++}
++
+ void R0LicenseMonitor::InitOnUiThread() {
+   if (closing_) return;
+   if (!ResolveApiKey()) {
+@@ -242,9 +297,9 @@ void R0LicenseMonitor::InitOnUiThread() {
+   // the start request body and needs it again for network-error retries; it
+   // is securely cleared in OnStartResponse() once the start phase is over.
+ 
+-  LOG(INFO) << "[r0_license] starting lease against " << api_base_
+-            << " install_id=" << install_id_
+-            << " instance_id=" << instance_id_;
++  R0_LOG(INFO) << "[r0_license] starting lease against " << api_base_
++               << " install_id=" << install_id_
++               << " instance_id=" << instance_id_;
+ 
+   StartLease();
+ }
+@@ -264,15 +319,10 @@ bool R0LicenseMonitor::ResolveApiBase() {
+   value = TrimTrailingSlash(value);
+   std::string err;
+   if (!ValidateApiBase(value, &err)) {
+-    LOG(ERROR) << "[r0_license] " << err << ": " << value;
++    R0_LOG(ERROR) << "[r0_license] " << err << ": " << value;
+     return false;
+   }
+   api_base_ = value;
+-  url_loader_factory_ = g_browser_process->shared_url_loader_factory();
+-  if (!url_loader_factory_) {
+-    LOG(ERROR) << "[r0_license] URL loader factory not available";
+-    return false;
+-  }
+   return true;
+ }
+ 
+@@ -338,7 +388,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   // Diagnostics: log the full picture on any non-success outcome. On success
+   // the body contains the lease secret, so it is deliberately not logged.
+   if (retryable || http_status >= 400) {
+-    LOG(ERROR) << "[r0_license] start diagnostics: net_error=" << net_error
++    R0_LOG(ERROR) << "[r0_license] start diagnostics: net_error=" << net_error
+                << " http_status=" << http_status << " body="
+                << (body ? *body : std::string("<null>"));
+   }
+@@ -346,22 +396,37 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   active_loader_.reset();
+   if (closing_) return;
+ 
+-  if (retryable) {
+-    // Retryable: brief backoff and try up to kMaxStartRetries.
+-    if (start_retries_ < kMaxStartRetries) {
+-      const int delay_ms = 250 << start_retries_;
++  const auto retry_start = [this, net_error, http_status](const char* reason) {
++    // Tolerate transient failures (including HTTP 200 with malformed JSON,
++    // such as a captive-portal login page) for up to kStartRetryWindow.
++    if (start_deadline_tick_.is_null()) {
++      start_deadline_tick_ = base::TimeTicks::Now() + kStartRetryWindow;
++    }
++    if (base::TimeTicks::Now() < start_deadline_tick_) {
+       ++start_retries_;
++      const std::int64_t backoff_ms = std::min<std::int64_t>(
++          1000 << std::min(start_retries_ - 1, 3u),
++          kStartRetryDelayCap.InMilliseconds());
++      R0_LOG(ERROR) << "[r0_license] start retry #" << start_retries_
++                    << " scheduled in " << backoff_ms << "ms (" << reason
++                    << ", net_error=" << net_error
++                    << " http_status=" << http_status << ")";
+       content::GetUIThreadTaskRunner({})->PostDelayedTask(
+           FROM_HERE,
+           base::BindOnce(&R0LicenseMonitor::StartLease,
+                          weak_ptr_factory_.GetWeakPtr()),
+-          base::Milliseconds(delay_ms));
++          base::Milliseconds(backoff_ms));
+       return;
+     }
+     HandleFatal(base::StringPrintf(
+-        "the authorization service is temporarily unavailable (net_error=%d "
+-        "http_status=%d); the API key was not rejected",
+-        net_error, http_status));
++        "start authorization failed for %d seconds (%s; net_error=%d "
++        "http_status=%d); no definitive API key rejection was received",
++        static_cast<int>(kStartRetryWindow.InSeconds()), reason, net_error,
++        http_status));
++  };
++
++  if (retryable) {
++    retry_start("transport/HTTP failure");
+     return;
+   }
+   if (http_status >= 400) {
+@@ -370,13 +435,6 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+         http_status));
+     return;
+   }
+-  start_retries_ = 0;
+-
+-  // The start phase is definitively over once any response body arrived:
+-  // no further start requests will be made (heartbeats use the signed
+-  // token), so the raw API key can be securely cleared now.
+-  OPENSSL_cleanse(const_cast<char*>(api_key_.data()), api_key_.size());
+-  api_key_.clear();
+ 
+   // Validate Content-Type / size before trusting the body.
+   // SimpleURLLoader does not currently surface Content-Type via the
+@@ -388,7 +446,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+ 
+   auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
+   if (!parsed) {
+-    HandleFatal("the authorization service returned malformed JSON");
++    retry_start("malformed JSON");
+     return;
+   }
+   std::optional<bool> valid_opt = parsed->FindBool("valid");
+@@ -441,6 +499,13 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+     return;
+   }
+ 
++  // The start phase is definitively over only after a verified lease. Until
++  // then the raw key must remain available for transient-failure retries.
++  start_retries_ = 0;
++  start_deadline_tick_ = base::TimeTicks();
++  OPENSSL_cleanse(const_cast<char*>(api_key_.data()), api_key_.size());
++  api_key_.clear();
++
+   // Commit lease state and arm the first heartbeat.
+   lease_id_ = *lease_id_ptr;
+   token_ = *token_ptr;
+@@ -455,8 +520,8 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   // exit path is ever patched out, the browser keeps running with completely
+   // stock fingerprints.
+   content::SetFingerprintAuthorized();
+-  LOG(INFO) << "[r0_license] lease established (heartbeat every "
+-            << heartbeat_seconds_ << "s); fingerprint gate is OPEN";
++  R0_LOG(INFO) << "[r0_license] lease established (heartbeat every "
++               << heartbeat_seconds_ << "s); fingerprint gate is OPEN";
+ 
+   // Network contexts are created before the lease is verified. Refresh their
+   // Accept-Language value now that the fingerprint override is authorized.
+@@ -490,6 +555,7 @@ void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
+   pending_alive_body_.clear();
+   pending_alive_sequence_ = 0;
+   consecutive_heartbeat_failures_ = 0;
++  heartbeat_network_down_since_tick_ = base::TimeTicks();
+ 
+   if (!ScheduleRegularHeartbeat()) {
+     HandleFatal("the signed license lease is already expired");
+@@ -514,17 +580,12 @@ bool R0LicenseMonitor::ScheduleRegularHeartbeat() {
+ 
+ void R0LicenseMonitor::HeartbeatTick() {
+   if (closing_ || !valid_) return;
+-  const base::TimeDelta remaining = lease_deadline_tick_ - base::TimeTicks::Now();
+-  if (remaining.is_negative() || remaining.is_zero()) {
+-    HandleFatal("the signed license lease expired before the next heartbeat");
+-    return;
+-  }
++  // Expiry no longer kills the process by itself: transient network failures
++  // may keep retrying past the signed lease expiry until the consecutive
++  // failure cap is reached (ScheduleHeartbeatRetry enforces it).
+   if (!BeginHeartbeat()) {
+     ++consecutive_heartbeat_failures_;
+-    if (!ScheduleHeartbeatRetry()) {
+-      HandleFatal(
+-          "the heartbeat could not be started before signed expiry");
+-    }
++    ScheduleHeartbeatRetry();
+   }
+ }
+ 
+@@ -564,6 +625,9 @@ bool R0LicenseMonitor::BeginHeartbeat() {
+                                                  kLeaseTrafficAnnotation);
+   loader->AttachStringForUpload(pending_alive_body_, "application/json");
+   loader->SetTimeoutDuration(kRequestTimeout);
++  // Deliver 4xx/5xx bodies too, so a definitive revocation (non-retryable
++  // 4xx) is distinguished from transient network failures below.
++  loader->SetAllowHttpErrorResults(true);
+   loader->DownloadToString(
+       url_loader_factory_.get(),
+       base::BindOnce(&R0LicenseMonitor::OnHeartbeatResponse,
+@@ -575,17 +639,41 @@ bool R0LicenseMonitor::BeginHeartbeat() {
+ 
+ void R0LicenseMonitor::OnHeartbeatResponse(
+     std::optional<std::string> body) {
++  // Capture transport/server outcome before releasing the loader (mirrors
++  // OnStartResponse so revocations are not conflated with network failures).
++  int net_error = net::OK;
++  int http_status = 0;
++  if (active_loader_) {
++    net_error = active_loader_->NetError();
++    const network::mojom::URLResponseHead* head =
++        active_loader_->ResponseInfo();
++    if (head && head->headers) {
++      http_status = head->headers->response_code();
++    }
++  }
+   active_loader_.reset();
+   if (closing_) return;
+ 
+-  if (!body) {
+-    // Network error or timeout: keep pending_alive_body so the next retry
+-    // re-sends the exact same JSON (protocol §8 idempotency).
++  const bool retryable = !body || net_error != net::OK || http_status == 408 ||
++                         http_status == 429 || http_status >= 500;
++  if (retryable) {
++    // Transient network/timeout/5xx: keep pending_alive_body so the next
++    // retry re-sends the exact same JSON (protocol §8 idempotency).
+     ++consecutive_heartbeat_failures_;
+-    if (!ScheduleHeartbeatRetry()) {
+-      HandleFatal(
+-          "the heartbeat could not be renewed before signed expiry");
+-    }
++    R0_LOG(ERROR) << "[r0_license] heartbeat transient failure #"
++                  << consecutive_heartbeat_failures_
++                  << " (net_error=" << net_error
++                  << " http_status=" << http_status << ")";
++    ScheduleHeartbeatRetry();
++    return;
++  }
++  if (http_status >= 400) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal(base::StringPrintf(
++        "the authorization service rejected the lease renewal with HTTP %d",
++        http_status));
+     return;
+   }
+ 
+@@ -599,10 +687,14 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+ 
+   auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
+   if (!parsed) {
+-    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
+-                    pending_alive_body_.size());
+-    pending_alive_body_.clear();
+-    HandleFatal("the authorization service returned malformed JSON");
++    // An HTTP 200 login/error page from a gateway is not a revocation. Keep
++    // the idempotent request body and tolerate malformed JSON within the
++    // same continuous-outage window as transport failures.
++    ++consecutive_heartbeat_failures_;
++    R0_LOG(ERROR) << "[r0_license] heartbeat transient failure #"
++                  << consecutive_heartbeat_failures_
++                  << " (malformed JSON, http_status=" << http_status << ")";
++    ScheduleHeartbeatRetry();
+     return;
+   }
+ 
+@@ -663,6 +755,7 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+   heartbeat_seconds_ = heartbeat::NormalizeSeconds(
+       *heartbeat_opt, heartbeat_seconds_);
+   consecutive_heartbeat_failures_ = 0;
++  heartbeat_network_down_since_tick_ = base::TimeTicks();
+ 
+   const std::uint64_t max_remaining_ms =
+       verified.expires_at_unix_ms - verified.issued_at_unix_ms;
+@@ -685,15 +778,31 @@ void R0LicenseMonitor::OnHeartbeatResponse(
+ 
+ bool R0LicenseMonitor::ScheduleHeartbeatRetry() {
+   if (!valid_) return false;
+-  const base::TimeDelta remaining = lease_deadline_tick_ - base::TimeTicks::Now();
+-  const std::uint64_t remaining_ms =
+-      remaining.is_negative() ? 0ULL : static_cast<std::uint64_t>(remaining.InMilliseconds());
+-  const auto plan = heartbeat::RetryDelayForRemainingMs(
+-      consecutive_heartbeat_failures_, heartbeat_seconds_, remaining_ms,
+-      RandomJitterPermille(heartbeat::kRetryJitterPermille));
+-  if (!plan.should_retry) return false;
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (heartbeat_network_down_since_tick_.is_null()) {
++    heartbeat_network_down_since_tick_ = now;
++  }
++  const base::TimeDelta outage = now - heartbeat_network_down_since_tick_;
++  if (outage >= kHeartbeatFailureWindow) {
++    HandleFatal(base::StringPrintf(
++        "heartbeat renewal failed continuously for %d seconds "
++        "(network/timeout/5xx/malformed JSON, attempts=%u); "
++        "renewal was not definitively rejected by the server",
++        static_cast<int>(outage.InSeconds()),
++        consecutive_heartbeat_failures_));
++    return false;
++  }
++  // Slowed exponential backoff (1s→2s→4s→8s, capped at 10s) with ±20%
++  // jitter. Retries intentionally continue past the signed lease expiry;
++  // only the continuous-outage window or a definitive rejection terminates.
++  const unsigned int shift =
++      std::min(consecutive_heartbeat_failures_ - 1, 3u);
++  const std::int64_t backoff_ms = heartbeat::ApplyJitter(
++      std::min<std::uint64_t>(1000ULL << shift, 10000ULL),
++      RandomJitterPermille(heartbeat::kRetryJitterPermille),
++      heartbeat::kRetryJitterPermille);
+   heartbeat_timer_.Start(
+-      FROM_HERE, base::Milliseconds(plan.delay_ms),
++      FROM_HERE, base::Milliseconds(backoff_ms),
+       base::BindRepeating(&R0LicenseMonitor::HeartbeatTick,
+                           weak_ptr_factory_.GetWeakPtr()));
+   return true;
+@@ -753,7 +862,7 @@ void R0LicenseMonitor::OnEndResponse(std::optional<std::string> body) {
+ }
+ 
+ void R0LicenseMonitor::HandleFatal(const std::string& reason) {
+-  LOG(ERROR) << "[r0_license] FATAL: " << reason;
++  R0_LOG(ERROR) << "[r0_license] FATAL: " << reason;
+   closing_ = true;
+   valid_ = false;
+   fatal_ = true;
+@@ -773,7 +882,7 @@ void R0LicenseMonitor::HandleFatal(const std::string& reason) {
+       delay = base::Milliseconds(ms);
+     }
+   }
+-  LOG(ERROR) << "[r0_license] terminating in " << delay.InSeconds()
++  R0_LOG(ERROR) << "[r0_license] terminating in " << delay.InSeconds()
+              << "s (testing aid); held windows are released with stock "
+                 "fingerprints";
+   content::GetUIThreadTaskRunner({})->PostDelayedTask(
+diff --git a/chrome/browser/r0_license/r0_license_monitor.h b/chrome/browser/r0_license/r0_license_monitor.h
+index 1506a51474599b327661e2cbe353258608912ebb..a9670934cc22a4859e3890d2ea67ee92cdfd7948 100644
+--- a/chrome/browser/r0_license/r0_license_monitor.h
++++ b/chrome/browser/r0_license/r0_license_monitor.h
+@@ -29,7 +29,9 @@
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "chrome/browser/r0_license/auth_security.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "services/network/public/cpp/shared_url_loader_factory.h"
++#include "services/network/public/mojom/network_context.mojom.h"
+ 
+ namespace network {
+ class SimpleURLLoader;
+@@ -48,12 +50,20 @@ class R0LicenseMonitor {
+   // 内部延迟到主消息循环运行、网络上下文就绪后再初始化。
+   void Start();
+ 
++  // 创建不走任何代理的专用 NetworkContext + URLLoaderFactory：
++  // r0 租约流量永远直连，不受 --proxy-server / 系统代理影响。
++  void EnsureDirectUrlLoaderFactory();
++
+   // 在浏览器进程退出前调用，尽力发送 end 让服务端立即释放实例额度。
+   void Shutdown();
+ 
+   // 当前是否已通过 start + token 验签（UI 模块可以用来禁用授权功能）。
+   bool IsAuthorized() const { return valid_; }
+ 
++  // 授权是否已被判定为彻底失败（HandleFatal 已触发）。启动窗口挂起逻辑
++  // 据此在失败时释放窗口，以便观察原生指纹的失败状态。
++  bool HasFatalError() const { return fatal_; }
++
+  private:
+   R0LicenseMonitor();
+   ~R0LicenseMonitor();
+@@ -83,6 +93,7 @@ class R0LicenseMonitor {
+   bool started_ = false;
+   bool closing_ = false;
+   bool valid_ = false;
++  bool fatal_ = false;
+ 
+   // Configuration.
+   std::string api_base_;
+@@ -103,13 +114,19 @@ class R0LicenseMonitor {
+   // Heartbeat scheduling.
+   int heartbeat_seconds_ = 10;
+   unsigned int consecutive_heartbeat_failures_ = 0;
++  // Continuous transient-failure window (null after any successful renewal).
++  base::TimeTicks heartbeat_network_down_since_tick_;
+   unsigned int start_retries_ = 0;
++  // Start-phase tolerance window (null until the first retryable failure).
++  base::TimeTicks start_deadline_tick_;
+ 
+   // Idempotent retry state for alive (§8 of the protocol).
+   std::string pending_alive_body_;
+   std::int64_t pending_alive_sequence_ = 0;
+ 
+   scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
++  // r0 专用的直连 NetworkContext（无代理配置）。
++  mojo::Remote<network::mojom::NetworkContext> direct_network_context_;
+   std::unique_ptr<network::SimpleURLLoader> active_loader_;
+ 
+   base::RepeatingTimer heartbeat_timer_;
+diff --git a/chrome/browser/r0_license/r0_log.h b/chrome/browser/r0_license/r0_log.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7eb420d5b7cb2efcf57afece018cd38aa8e1b05
+--- /dev/null
++++ b/chrome/browser/r0_license/r0_log.h
+@@ -0,0 +1,38 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_R0_LICENSE_R0_LOG_H_
++#define CHROME_BROWSER_R0_LICENSE_R0_LOG_H_
++
++#include "base/logging.h"
++
++// Compile-time switch for r0_license diagnostics logging.
++//
++// Default (developer/test builds): R0_LOG is plain LOG(), all authorization
++// diagnostics reach chrome_debug.log / stderr.
++//
++// Production builds (gn arg r0_license_silent_logs = true, which defines
++// R0_LICENSE_SILENT): every R0_LOG stream below expands to
++// EAT_STREAM_PARAMETERS — the same mechanism DLOG uses in release builds.
++// The stream expression becomes compile-time dead code, so the log strings
++// ("[r0_license] FATAL: ...", URL diagnostics, ...) are removed from the
++// binary entirely. Reverse engineers cannot locate the authorization gate
++// by searching for log text, and there is no runtime switch to flip back.
++//
++// Never put security-relevant decisions inside a log stream: in silent
++// builds the stream operands are never evaluated.
++
++#if defined(R0_LICENSE_SILENT)
++
++#define R0_LOG(severity) EAT_STREAM_PARAMETERS
++#define R0_PLOG(severity) EAT_STREAM_PARAMETERS
++
++#else
++
++#define R0_LOG(severity) LOG(severity)
++#define R0_PLOG(severity) PLOG(severity)
++
++#endif  // R0_LICENSE_SILENT
++
++#endif  // CHROME_BROWSER_R0_LICENSE_R0_LOG_H_
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 3c2e9c9548b1ad47c60f59207b82a57212bdc334..3c87e6e23fb531ef0ed1d764c5ab85a4c71761af 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -76,6 +76,13 @@ String NavigatorBase::userAgent() const {
+ }
+ 
+ String NavigatorBase::platform() const {
++  // Fingerprint override for navigator.platform
++  FingerprintManager* fp_mgr = FingerprintManager::GetInstance();
++  PlatformConfig pf_config = fp_mgr->GetPlatformConfig();
++  if (pf_config.enabled && pf_config.is_valid && !pf_config.platform.empty()) {
++    return pf_config.platform;
++  }
++
+ #if BUILDFLAG(IS_ANDROID)
+   // We need to check the ReduceUserAgentMinorVersion feature flag for
+   // Android WebView, which does not currently ship a reduced User-Agent.
+diff --git a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
+index b78748ff5249787456f706d7f243831bd97ed38f..74e2fb1984c43641cef1af3a4839ec1f4a4dacb6 100644
+--- a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
++++ b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
+@@ -1681,6 +1681,36 @@ bool FingerprintManager::ParseJsonConfig(const std::string& json_content) {
+     hardware_config_.is_valid = false;
+   }
+ 
++  // ============================================================
++  // ★ Parse platform_fp configuration
++  // Overrides navigator.platform (e.g. "Win32", "MacIntel")
++  // ============================================================
++  const base::DictValue* platform_fp_dict =
++      root_dict.FindDict("platform_fp");
++  if (platform_fp_dict) {
++    LOG(INFO) << "[Fingerprint] Parsing 'platform_fp' configuration...";
++
++    absl::optional<bool> pf_enabled =
++        platform_fp_dict->FindBool("enabled");
++    platform_config_.enabled = pf_enabled.value_or(false);
++
++    const std::string* pf_platform =
++        platform_fp_dict->FindString("platform");
++    if (pf_platform && !pf_platform->empty()) {
++      platform_config_.platform = String::FromUtf8(pf_platform->c_str());
++    }
++
++    platform_config_.is_valid = true;
++    LOG(INFO) << "[Fingerprint-DEBUG] Platform config: enabled="
++              << platform_config_.enabled
++              << ", platform=" << platform_config_.platform;
++  } else {
++    LOG(INFO) << "[Fingerprint] No 'platform_fp' config found, "
++                 "navigator.platform override disabled";
++    platform_config_.enabled = false;
++    platform_config_.is_valid = false;
++  }
++
+   // ============================================================
+   // ★ Parse device_memory_fp configuration
+   // Overrides navigator.deviceMemory (RAM size in GB)
+@@ -2107,7 +2137,15 @@ HardwareConfig FingerprintManager::GetHardwareConfig() const {
+   return hardware_config_;
+ }
+ 
++PlatformConfig FingerprintManager::GetPlatformConfig() const {
++  return platform_config_;
++}
++
+ DeviceMemoryConfig FingerprintManager::GetDeviceMemoryConfig() const {
++  base::AutoLock auto_lock(lock_);
++  if (!initialized_) {
++    const_cast<FingerprintManager*>(this)->LazyInitialize();
++  }
+   return device_memory_config_;
+ }
+ 
+diff --git a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.h b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.h
+index a1a1887e42825d1e06aa48c6451267331acc234d..d7c8ba76594ba4d67b18f95fe8d356513adff909 100644
+--- a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.h
++++ b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.h
+@@ -226,6 +226,19 @@ struct HardwareConfig {
+   bool is_valid = false;
+ };
+ 
++// ============================================================
++// Navigator platform fingerprint configuration (platform_fp in JSON)
++// Overrides navigator.platform (e.g. "Win32", "MacIntel", "Linux x86_64")
++// ============================================================
++struct PlatformConfig {
++  bool enabled = false;
++
++  // Override value for navigator.platform
++  String platform;
++
++  bool is_valid = false;
++};
++
+ // ============================================================
+ // Device memory fingerprint configuration (device_memory_fp in JSON)
+ // Overrides navigator.deviceMemory (RAM size in GB)
+@@ -429,6 +442,9 @@ class FingerprintManager {
+   // Get Hardware (CPU core count) configuration (thread-safe)
+   HardwareConfig GetHardwareConfig() const;
+ 
++  // Get Navigator platform configuration (thread-safe)
++  PlatformConfig GetPlatformConfig() const;
++
+   // Get DeviceMemory configuration (thread-safe)
+   DeviceMemoryConfig GetDeviceMemoryConfig() const;
+ 
+@@ -519,6 +535,7 @@ class FingerprintManager {
+   LanguageConfig language_config_;
+   TimezoneConfig timezone_config_;
+   HardwareConfig hardware_config_;
++  PlatformConfig platform_config_;
+   DeviceMemoryConfig device_memory_config_;
+   UserAgentFpConfig user_agent_fp_config_;
+   ClientRectsConfig client_rects_config_;
+-- 
+2.46.0.windows.1
+

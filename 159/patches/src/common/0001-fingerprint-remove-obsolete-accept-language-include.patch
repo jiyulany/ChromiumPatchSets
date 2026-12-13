@@ -1,0 +1,21 @@
+From b701a02438076c15622a1bba13b21feedab73feb Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sun, 13 Dec 2026 20:47:47 +0800
+Subject: [PATCH] fingerprint: remove obsolete accept-language include
+
+
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 9913c29118adb520922c0c0eecc878f90996cb0b..15cb58d2f8f96bf0a9f31317feb83e5c1595d440 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -20,7 +20,6 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/net/convert_explicitly_allowed_network_ports_pref.h"
+ #include "content/public/browser/fingerprint_authorization.h"
+-#include "content/public/browser/reduce_accept_language_utils.h"
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chrome/browser/ash/login/demo_mode/demo_session.h"
+ #endif
+-- 
+2.46.0.windows.1
+

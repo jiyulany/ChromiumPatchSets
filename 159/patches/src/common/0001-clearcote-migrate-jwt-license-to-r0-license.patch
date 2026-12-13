@@ -1,0 +1,1599 @@
+From 5ca73de8edb438a220bbaa38a7f6626b7e75f509 Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sat, 12 Dec 2026 17:38:24 +0800
+Subject: [PATCH] clearcote: migrate jwt license to r0 license
+
+Patch-Key: src/common/clearcote-base
+
+Source: patchsets/154/cross\01-clearcote-base.patch
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index cc4614df69e59aded4a47ecb879bdcfbcb653811..aae6ca78b139e37bed3e76181e624a5305a39a49 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1007,6 +1007,14 @@ source_set("core") {
+     "chrome_browser_interface_binders_webui_parts_features.cc",
+     "chrome_browser_main.cc",
+     "chrome_content_browser_client.cc",
++    # ★ Fingerprint: 联网心跳授权（API Key 租约 v2）。
++    "r0_license/auth_security.cc",
++    "r0_license/auth_security.h",
++    "r0_license/heartbeat_schedule.h",
++    "r0_license/install_identity.h",
++    "r0_license/install_identity_win.cc",
++    "r0_license/r0_license_monitor.cc",
++    "r0_license/r0_license_monitor.h",
+     "chrome_content_browser_client_binder_policies.cc",
+     "chrome_content_browser_client_binder_policies.h",
+     "chrome_content_browser_client_navigation_throttles.cc",
+@@ -1442,6 +1450,7 @@ source_set("core") {
+     "//services/device/public/cpp/geolocation",
+     "//services/device/public/cpp/geolocation:buildflags",
+     "//services/metrics",
++    # ★ Fingerprint: r0_license_monitor 心跳需要
+     "//services/network/public/cpp",
+     "//ui/base:ozone_buildflags",
+     "//ui/display/util",
+diff --git a/chrome/browser/chrome_browser_main.cc b/chrome/browser/chrome_browser_main.cc
+index b1b0fb1431255e3e3f8e80f06ec536925f44e324..dcdbe7474fbedde6d800ead53835848aa797b3eb 100644
+--- a/chrome/browser/chrome_browser_main.cc
++++ b/chrome/browser/chrome_browser_main.cc
+@@ -36,6 +36,7 @@
+ #include "chrome/browser/browser_process.h"
+ #include "chrome/browser/browser_process_impl.h"
+ #include "chrome/browser/chrome_browser_main_extra_parts.h"
++#include "chrome/browser/r0_license/r0_license_monitor.h"  // ★ Fingerprint
+ #include "chrome/browser/component_updater/registration.h"
+ #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
+ #include "chrome/browser/enterprise/chrome_browser_main_extra_parts_enterprise.h"
+@@ -1774,6 +1775,10 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+ 
+   browser_process_->browser_policy_connector()->OnBrowserStarted();
+ 
++  // ★ Fingerprint: 联网心跳授权（API Key 租约 v2）。UI 线程，延迟到
++  // URLLoaderFactory 就绪后再 start。
++  r0_license::R0LicenseMonitor::GetInstance()->Start();
++
+ #if BUILDFLAG(ENABLE_PROCESS_SINGLETON)
+   // Allow ProcessSingleton to process messages.
+   // This is done here instead of just relying on the main message loop's start
+@@ -2279,6 +2284,9 @@ void ChromeBrowserMainParts::PostMainMessageLoopRun() {
+   // disconnects DBus services in its PostDestroyThreads.
+   UpgradeDetector::GetInstance()->Shutdown();
+ 
++  // ★ Fingerprint: 通知授权服务本进程已退出（best-effort）。
++  r0_license::R0LicenseMonitor::GetInstance()->Shutdown();
++
+   // Start watching hangs up to the end of the process.
+   StartWatchingForProcessShutdownHangs();
+ 
+diff --git a/chrome/browser/r0_license/auth_build_config.h b/chrome/browser/r0_license/auth_build_config.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1256fbdab9632569314a216d2e2623080c07278c
+--- /dev/null
++++ b/chrome/browser/r0_license/auth_build_config.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Build-time configuration for the r0_license module. Kept under version
++// control so that the resulting binary uses pinned URLs and the pinned Ed25519
++// public key. To roll the production public key, edit this file and rebuild
++// from scratch; the runtime never accepts a key fetched from the server.
++
++#ifndef CHROME_BROWSER_R0_LICENSE_AUTH_BUILD_CONFIG_H_
++#define CHROME_BROWSER_R0_LICENSE_AUTH_BUILD_CONFIG_H_
++
++// Pinned production authorization service base URL. Production builds require
++// HTTPS; loopback hosts are reserved for an explicitly-flagged local test
++// build (not used by this Chromium target).
++#define R0_AUTH_PRODUCTION_API_BASE "https://api.r0browser.com"
++
++// Pinned Ed25519 X.509 SubjectPublicKeyInfo DER (standard Base64) used to
++// verify every lease token. The client MUST NOT trust a key obtained from
++// the server at runtime.
++#define R0_AUTH_ED25519_PUBLIC_KEY_X509_BASE64 \
++  "MCowBQYDK2VwAyEA4ka6yq+7vg5vpEOzhENBUKenSxetb2tC7cFvOF7Btt0="
++
++// Client identity reported to the authorization service.
++#define R0_AUTH_PLATFORM "windows-x64"
++#define R0_AUTH_CLIENT_VERSION "r0-chromium-154-1.0.0"
++
++#endif  // CHROME_BROWSER_R0_LICENSE_AUTH_BUILD_CONFIG_H_
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/auth_security.cc b/chrome/browser/r0_license/auth_security.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad9395a5f5b60b24787543e9f73a98d8d1862c21
+--- /dev/null
++++ b/chrome/browser/r0_license/auth_security.cc
+@@ -0,0 +1,432 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifdef UNSAFE_BUFFERS_BUILD
++// TODO(crbug.com/41496758): This module does pointer arithmetic over
++// fixed-size crypto buffers; convert to base::span.
++#pragma allow_unsafe_buffers
++#endif
++
++#include "chrome/browser/r0_license/auth_security.h"
++
++#include <algorithm>
++#include <array>
++#include <cctype>
++#include <cstring>
++#include <limits>
++#include <string>
++#include <string_view>
++
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "base/values.h"
++#include "third_party/boringssl/src/include/openssl/base.h"
++#include "third_party/boringssl/src/include/openssl/crypto.h"
++#include "third_party/boringssl/src/include/openssl/digest.h"
++#include "third_party/boringssl/src/include/openssl/evp.h"
++#include "third_party/boringssl/src/include/openssl/hmac.h"
++#include "third_party/boringssl/src/include/openssl/rand.h"
++#include "third_party/boringssl/src/include/openssl/sha.h"
++
++namespace r0_license {
++namespace {
++
++// Standard X.509 SubjectPublicKeyInfo prefix for Ed25519 (RFC 8410):
++//   SEQUENCE { ... } = 0x30 0x2a
++//     SEQUENCE { OID 1.3.101.112 } = 0x30 0x05 0x06 0x03 0x2b 0x65 0x70
++//     BIT STRING (32 zero bits header + 32-byte key) = 0x03 0x21 0x00 <key>
++constexpr std::size_t kX509PrefixSize = 12;
++const std::uint8_t kX509Ed25519Prefix[kX509PrefixSize] = {
++    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00};
++
++constexpr std::array<std::string_view, 14> kExpectedClaims = {
++    "api_key_hash", "aud",      "expires_at", "install_id", "instance_id",
++    "iss",          "issued_at", "kid",       "lease_id",   "plan",
++    "platform",     "seq",       "ver",       "version"};
++
++constexpr std::uint64_t kClockSkewMs = 60 * 1000ULL;
++constexpr std::uint64_t kMaximumLifetimeMs = 24LL * 60 * 60 * 1000;
++
++int Base64Value(char c, bool url) {
++  if (c >= 'A' && c <= 'Z') return c - 'A';
++  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
++  if (c >= '0' && c <= '9') return c - '0' + 52;
++  if (c == (url ? '-' : '+')) return 62;
++  if (c == (url ? '_' : '/')) return 63;
++  return -1;
++}
++
++bool Base64DecodeInternal(const std::string& encoded,
++                          bool url,
++                          bool require_no_padding,
++                          std::vector<std::uint8_t>* output) {
++  output->clear();
++  if (encoded.empty() || encoded.size() > kMaxResponseBytes) return false;
++  std::size_t content_size = encoded.size();
++  while (content_size && encoded[content_size - 1] == '=') --content_size;
++  const std::size_t padding = encoded.size() - content_size;
++  if ((require_no_padding && padding != 0) || padding > 2) return false;
++  if (padding && encoded.size() % 4 != 0) return false;
++  if (content_size % 4 == 1) return false;
++  for (std::size_t i = 0; i < content_size; ++i) {
++    if (Base64Value(encoded[i], url) < 0) return false;
++  }
++  const std::size_t expected_padding = (4 - content_size % 4) % 4;
++  if (padding && padding != expected_padding) return false;
++  std::uint32_t accumulator = 0;
++  int bits = 0;
++  for (std::size_t i = 0; i < content_size; ++i) {
++    accumulator = (accumulator << 6) |
++                  static_cast<std::uint32_t>(Base64Value(encoded[i], url));
++    bits += 6;
++    if (bits >= 8) {
++      bits -= 8;
++      output->push_back(
++          static_cast<std::uint8_t>((accumulator >> bits) & 0xFF));
++    }
++  }
++  if (bits && (accumulator & ((1u << bits) - 1u)) != 0) return false;
++  return true;
++}
++
++bool ReadDigits(const std::string& s, std::size_t pos, std::size_t count,
++                int* out) {
++  if (pos + count > s.size()) return false;
++  *out = 0;
++  for (std::size_t i = 0; i < count; ++i) {
++    char c = s[pos + i];
++    if (c < '0' || c > '9') return false;
++    *out = *out * 10 + (c - '0');
++  }
++  return true;
++}
++
++// Accepts YYYY-MM-DDTHH:MM:SS[.fff]Z or ...+00:00 (1..9 fractional digits).
++bool ParseUtcInstant(const std::string& value, std::uint64_t* unix_ms) {
++  if (value.size() < 22 || value[4] != '-' || value[7] != '-' ||
++      value[10] != 'T' || value[13] != ':' || value[16] != ':' ||
++      value[19] != '.') {
++    return false;
++  }
++  std::size_t frac_end = 0;
++  if (value.back() == 'Z') {
++    frac_end = value.size() - 1;
++  } else if (value.size() >= 6 &&
++             value.compare(value.size() - 6, 6, "+00:00") == 0) {
++    frac_end = value.size() - 6;
++  } else {
++    return false;
++  }
++  if (frac_end < 21 || frac_end > 29) return false;
++  int year, month, day, hour, minute, second;
++  if (!ReadDigits(value, 0, 4, &year) ||
++      !ReadDigits(value, 5, 2, &month) ||
++      !ReadDigits(value, 8, 2, &day) ||
++      !ReadDigits(value, 11, 2, &hour) ||
++      !ReadDigits(value, 14, 2, &minute) ||
++      !ReadDigits(value, 17, 2, &second)) {
++    return false;
++  }
++  int ms = 0;
++  for (std::size_t i = 20; i < frac_end; ++i) {
++    if (!std::isdigit(static_cast<unsigned char>(value[i]))) return false;
++    if (i < 23) ms = ms * 10 + (value[i] - '0');
++  }
++  for (std::size_t i = frac_end - 20; i < 3; ++i) ms *= 10;
++  base::Time::Exploded exploded{};
++  exploded.year = year;
++  exploded.month = month;
++  exploded.day_of_month = day;
++  exploded.hour = hour;
++  exploded.minute = minute;
++  exploded.second = second;
++  exploded.millisecond = ms;
++  base::Time t;
++  if (!base::Time::FromUTCExploded(exploded, &t)) return false;
++  *unix_ms = static_cast<std::uint64_t>(t.InMillisecondsSinceUnixEpoch());
++  return true;
++}
++
++bool ExactString(const base::DictValue& d, const char* key,
++                 const std::string& expected) {
++  const std::string* v = d.FindString(key);
++  return v && *v == expected;
++}
++
++}  // namespace
++
++bool SecureRandomBytes(std::uint8_t* output, std::size_t size) {
++  if (size > std::numeric_limits<int>::max()) return false;
++  return RAND_bytes(output, static_cast<int>(size)) == 1;
++}
++
++bool Sha256(const std::uint8_t* bytes, std::size_t size,
++            std::array<std::uint8_t, 32>* output) {
++  if (size > std::numeric_limits<size_t>::max()) return false;
++  ::SHA256(bytes, size, output->data());
++  return true;
++}
++
++std::string Sha256Hex(const std::string& input) {
++  std::array<std::uint8_t, 32> digest{};
++  if (!Sha256(reinterpret_cast<const std::uint8_t*>(input.data()),
++              input.size(), &digest)) {
++    return {};
++  }
++  static const char hex[] = "0123456789abcdef";
++  std::string out(64, '0');
++  for (std::size_t i = 0; i < digest.size(); ++i) {
++    out[i * 2] = hex[digest[i] >> 4];
++    out[i * 2 + 1] = hex[digest[i] & 0xF];
++  }
++  return out;
++}
++
++bool HmacSha256(const std::uint8_t* key, std::size_t key_size,
++                const std::string& input,
++                std::array<std::uint8_t, 32>* output) {
++  if (key_size > std::numeric_limits<unsigned int>::max()) return false;
++  if (input.size() > std::numeric_limits<unsigned int>::max()) return false;
++  unsigned int len = 0;
++  const auto* result = ::HMAC(
++      EVP_sha256(), key, static_cast<unsigned int>(key_size),
++      reinterpret_cast<const std::uint8_t*>(input.data()),
++      static_cast<unsigned int>(input.size()), output->data(), &len);
++  return result != nullptr && len == output->size();
++}
++
++std::string Base64UrlEncode(const std::uint8_t* bytes, std::size_t size) {
++  static const char alphabet[] =
++      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
++  std::string out;
++  out.reserve((size * 4 + 2) / 3);
++  std::uint32_t accumulator = 0;
++  int bits = 0;
++  for (std::size_t i = 0; i < size; ++i) {
++    accumulator = (accumulator << 8) | bytes[i];
++    bits += 8;
++    while (bits >= 6) {
++      bits -= 6;
++      out.push_back(alphabet[(accumulator >> bits) & 0x3F]);
++    }
++  }
++  if (bits) out.push_back(alphabet[(accumulator << (6 - bits)) & 0x3F]);
++  return out;
++}
++
++bool Base64UrlDecode(const std::string& encoded, bool require_no_padding,
++                     std::vector<std::uint8_t>* output) {
++  return Base64DecodeInternal(encoded, true, require_no_padding, output);
++}
++
++bool DecodeLeaseSecret(const std::string& encoded,
++                       std::array<std::uint8_t, kLeaseSecretBytes>* output) {
++  std::vector<std::uint8_t> decoded;
++  if (!Base64DecodeInternal(encoded, true, true, &decoded) ||
++      decoded.size() != output->size()) {
++    return false;
++  }
++  std::copy(decoded.begin(), decoded.end(), output->begin());
++  OPENSSL_cleanse(decoded.data(), decoded.size());
++  return true;
++}
++
++bool ValidateEd25519PublicKeyConfig(
++    const std::string& public_key_x509_base64,
++    std::string* error) {
++  std::vector<std::uint8_t> der;
++  if (!Base64DecodeInternal(public_key_x509_base64, false, false, &der) ||
++      der.size() != kX509PrefixSize + kPublicKeyRawBytes ||
++      std::memcmp(der.data(), kX509Ed25519Prefix, kX509PrefixSize) != 0) {
++    if (error) *error = "configured key is not Ed25519 X.509 SPKI";
++    return false;
++  }
++  return true;
++}
++
++bool VerifyLeaseToken(const std::string& token,
++                      const std::string& public_key_x509_base64,
++                      const VerificationContext& context,
++                      VerifiedToken* output,
++                      std::string* error) {
++  if (output) *output = VerifiedToken{};
++  if (token.empty() || token.size() > kMaxTokenBytes) {
++    if (error) *error = "invalid token length";
++    return false;
++  }
++  const std::size_t sep = token.find('.');
++  if (sep == std::string::npos ||
++      token.find('.', sep + 1) != std::string::npos) {
++    if (error) *error = "invalid compact token (expected 2 segments)";
++    return false;
++  }
++
++  std::vector<std::uint8_t> payload, signature, x509;
++  if (!Base64DecodeInternal(token.substr(0, sep), true, true, &payload) ||
++      !Base64DecodeInternal(token.substr(sep + 1), true, true, &signature) ||
++      signature.size() != kSignatureBytes ||
++      !Base64DecodeInternal(public_key_x509_base64, false, false, &x509) ||
++      x509.size() != kX509PrefixSize + kPublicKeyRawBytes ||
++      std::memcmp(x509.data(), kX509Ed25519Prefix, kX509PrefixSize) != 0) {
++    if (error) *error = "invalid token encoding or configured Ed25519 key";
++    return false;
++  }
++
++  const std::uint8_t* raw_pubkey = x509.data() + kX509PrefixSize;
++  EVP_PKEY* pkey = EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr,
++                                                raw_pubkey,
++                                                kPublicKeyRawBytes);
++  if (!pkey) {
++    if (error) *error = "unable to load Ed25519 public key";
++    return false;
++  }
++  EVP_MD_CTX* md_ctx = EVP_MD_CTX_new();
++  if (!md_ctx) {
++    EVP_PKEY_free(pkey);
++    if (error) *error = "unable to allocate EVP_MD_CTX";
++    return false;
++  }
++  int verify_init = EVP_DigestVerifyInit(md_ctx, nullptr, nullptr, nullptr,
++                                          pkey);
++  int verify_rc = -1;
++  if (verify_init == 1) {
++    verify_rc = EVP_DigestVerify(md_ctx, signature.data(),
++                                  signature.size(), payload.data(),
++                                  payload.size());
++  }
++  EVP_MD_CTX_free(md_ctx);
++  EVP_PKEY_free(pkey);
++  if (verify_init != 1 || verify_rc != 1) {
++    if (error) *error = "invalid token signature";
++    return false;
++  }
++
++  std::string payload_json(payload.begin(), payload.end());
++  std::optional<base::Value> parsed = base::JSONReader::Read(
++      payload_json, base::JSON_PARSE_RFC);
++  if (!parsed || !parsed->is_dict()) {
++    if (error) *error = "token payload is not a JSON object";
++    return false;
++  }
++  const base::DictValue& claims = parsed->GetDict();
++  if (claims.size() != kExpectedClaims.size()) {
++    if (error) *error = "token has missing or extra claims";
++    return false;
++  }
++  for (const auto kv : claims) {
++    if (std::find(kExpectedClaims.begin(), kExpectedClaims.end(), kv.first) ==
++        kExpectedClaims.end()) {
++      if (error) *error = "token has an unsupported claim";
++      return false;
++    }
++  }
++
++  std::array<std::uint8_t, 32> key_hash{};
++  if (!Sha256(x509.data(), x509.size(), &key_hash)) {
++    if (error) *error = "unable to hash configured public key";
++    return false;
++  }
++  const std::string expected_kid = Base64UrlEncode(key_hash.data(), 12);
++
++  std::int64_t sequence = 0;
++  const std::string* issued = claims.FindString("issued_at");
++  const std::string* expires = claims.FindString("expires_at");
++  const std::string* plan = claims.FindString("plan");
++
++  std::optional<int> ver_opt = claims.FindInt("ver");
++  std::optional<int> seq_opt = claims.FindInt("seq");
++  VerifiedToken verified;
++  const bool claims_ok =
++      ver_opt.has_value() && *ver_opt == 2 && seq_opt.has_value() &&
++      *seq_opt >= 1 &&
++      static_cast<std::int64_t>(*seq_opt) !=
++          std::numeric_limits<std::int64_t>::max() &&
++      (context.expected_sequence <= 0 ||
++       static_cast<std::int64_t>(*seq_opt) == context.expected_sequence) &&
++      ExactString(claims, "iss", "r0browser-license") &&
++      ExactString(claims, "aud", "r0browser-client") &&
++      ExactString(claims, "kid", expected_kid) &&
++      ExactString(claims, "api_key_hash", context.api_key_hash) &&
++      ExactString(claims, "lease_id", context.lease_id) &&
++      ExactString(claims, "install_id", context.install_id) &&
++      ExactString(claims, "instance_id", context.instance_id) &&
++      ExactString(claims, "platform", context.platform) &&
++      ExactString(claims, "version", context.client_version) &&
++      issued != nullptr && expires != nullptr && plan != nullptr &&
++      !plan->empty() && plan->size() <= 100 &&
++      ParseUtcInstant(*issued, &verified.issued_at_unix_ms) &&
++      ParseUtcInstant(*expires, &verified.expires_at_unix_ms);
++  if (!claims_ok) {
++    if (error) *error = "token claims do not match this lease";
++    return false;
++  }
++  sequence = static_cast<std::int64_t>(*seq_opt);
++
++  if (verified.expires_at_unix_ms <= context.now_unix_ms ||
++      verified.issued_at_unix_ms > context.now_unix_ms + kClockSkewMs ||
++      context.now_unix_ms >
++          verified.issued_at_unix_ms + kClockSkewMs ||
++      verified.expires_at_unix_ms <= verified.issued_at_unix_ms ||
++      verified.expires_at_unix_ms - verified.issued_at_unix_ms >
++          kMaximumLifetimeMs) {
++    if (error) *error = "token is expired or has invalid timestamps";
++    return false;
++  }
++  verified.sequence = sequence;
++  if (output) *output = verified;
++  return true;
++}
++
++bool CreateLeaseProof(const std::string& operation,
++                      const std::string& lease_id,
++                      const std::string& install_id,
++                      const std::string& instance_id,
++                      std::int64_t next_sequence,
++                      const std::string& token,
++                      const std::array<std::uint8_t, kLeaseSecretBytes>& secret,
++                      LeaseProof* output) {
++  if (!output) return false;
++  if ((operation != "alive" && operation != "end") || next_sequence < 1) {
++    return false;
++  }
++  std::array<std::uint8_t, kNonceBytes> nonce{};
++  if (!SecureRandomBytes(nonce.data(), nonce.size())) return false;
++  output->nonce = Base64UrlEncode(nonce.data(), nonce.size());
++
++  const std::string token_hash = Sha256Hex(token);
++  if (token_hash.empty()) return false;
++
++  std::string canonical;
++  canonical.reserve(64 + lease_id.size() + install_id.size() +
++                    instance_id.size() + token_hash.size());
++  canonical.append("r0-lease-proof-v1\n");
++  canonical.append(operation);
++  canonical.push_back('\n');
++  canonical.append(lease_id);
++  canonical.push_back('\n');
++  canonical.append(install_id);
++  canonical.push_back('\n');
++  canonical.append(instance_id);
++  canonical.push_back('\n');
++  canonical.append(std::to_string(next_sequence));
++  canonical.push_back('\n');
++  canonical.append(output->nonce);
++  canonical.push_back('\n');
++  canonical.append(token_hash);
++
++  std::array<std::uint8_t, 32> mac{};
++  if (!HmacSha256(secret.data(), secret.size(), canonical, &mac)) return false;
++  output->proof = Base64UrlEncode(mac.data(), mac.size());
++  OPENSSL_cleanse(mac.data(), mac.size());
++  output->sequence = next_sequence;
++  return true;
++}
++
++std::uint64_t UnixTimeMilliseconds() {
++  return static_cast<std::uint64_t>(
++      base::Time::Now().InMillisecondsSinceUnixEpoch());
++}
++
++}  // namespace r0_license
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/auth_security.h b/chrome/browser/r0_license/auth_security.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1318a798d9ebbadfc12cadc1b322835acbde4833
+--- /dev/null
++++ b/chrome/browser/r0_license/auth_security.h
+@@ -0,0 +1,106 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_R0_LICENSE_AUTH_SECURITY_H_
++#define CHROME_BROWSER_R0_LICENSE_AUTH_SECURITY_H_
++
++#include <array>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace r0_license {
++
++constexpr std::size_t kLeaseSecretBytes = 32;
++constexpr std::size_t kNonceBytes = 16;
++constexpr std::size_t kSignatureBytes = 64;
++constexpr std::size_t kPublicKeyRawBytes = 32;
++constexpr std::size_t kX509Ed25519PrefixBytes = 12;
++constexpr std::size_t kMaxResponseBytes = 64 * 1024;
++constexpr std::size_t kMaxTokenBytes = 32768;
++constexpr std::size_t kMaxRequestBytes = 16 * 1024;
++
++// Lease token verification context. All fields are matched against the token
++// payload claims before any cryptographic verdict is returned.
++struct VerificationContext {
++  std::string api_key_hash;       // 64-char lowercase hex SHA-256 of api_key.
++  std::string lease_id;           // Currently active lease identifier.
++  std::string install_id;         // Stable per-install identifier.
++  std::string instance_id;        // Per-process UUID.
++  std::string platform;           // e.g. "windows-x64".
++  std::string client_version;     // e.g. "r0-chromium-154-1.0.0".
++  std::int64_t expected_sequence = 0;  // 0 = accept any positive sequence.
++  std::uint64_t now_unix_ms = 0;
++};
++
++struct VerifiedToken {
++  std::int64_t sequence = 0;
++  std::uint64_t issued_at_unix_ms = 0;
++  std::uint64_t expires_at_unix_ms = 0;
++};
++
++struct LeaseProof {
++  std::int64_t sequence = 0;
++  std::string nonce;       // base64url(no padding, 16 random bytes).
++  std::string proof;       // base64url(no padding, 32-byte HMAC-SHA256).
++};
++
++// Cryptographically secure random source. Returns false only on RNG failure,
++// in which case *output is left in an unspecified state.
++bool SecureRandomBytes(std::uint8_t* output, std::size_t size);
++
++bool Sha256(const std::uint8_t* bytes,
++            std::size_t size,
++            std::array<std::uint8_t, 32>* output);
++
++std::string Sha256Hex(const std::string& input);
++
++bool HmacSha256(const std::uint8_t* key,
++                std::size_t key_size,
++                const std::string& input,
++                std::array<std::uint8_t, 32>* output);
++
++std::string Base64UrlEncode(const std::uint8_t* bytes, std::size_t size);
++
++// Base64URL decode. When require_no_padding is true the input must contain no
++// trailing '=' characters (matching the v2 protocol's "no padding" rule).
++bool Base64UrlDecode(const std::string& encoded,
++                     bool require_no_padding,
++                     std::vector<std::uint8_t>* output);
++
++bool DecodeLeaseSecret(const std::string& encoded,
++                       std::array<std::uint8_t, kLeaseSecretBytes>* output);
++
++// Verifies that public_key_x509_base64 decodes to a standard X.509
++// SubjectPublicKeyInfo DER for Ed25519 (12-byte ASN.1 prefix + 32-byte key).
++bool ValidateEd25519PublicKeyConfig(
++    const std::string& public_key_x509_base64,
++    std::string* error);
++
++// Verifies the compact Ed25519 token and all v2 protocol claims. The signature
++// is checked against the raw payload bytes (the protocol forbids
++// re-serializing the JSON before verification).
++bool VerifyLeaseToken(const std::string& token,
++                     const std::string& public_key_x509_base64,
++                     const VerificationContext& context,
++                     VerifiedToken* output,
++                     std::string* error);
++
++// Builds an HMAC-SHA256 proof for an alive or end request, including the
++// 16-byte random nonce. Returns false if operation is not "alive" or "end",
++// or if sequence is not positive.
++bool CreateLeaseProof(const std::string& operation,
++                     const std::string& lease_id,
++                     const std::string& install_id,
++                     const std::string& instance_id,
++                     std::int64_t next_sequence,
++                     const std::string& token,
++                     const std::array<std::uint8_t, kLeaseSecretBytes>& secret,
++                     LeaseProof* output);
++
++std::uint64_t UnixTimeMilliseconds();
++
++}  // namespace r0_license
++
++#endif  // CHROME_BROWSER_R0_LICENSE_AUTH_SECURITY_H_
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/heartbeat_schedule.h b/chrome/browser/r0_license/heartbeat_schedule.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..eb47b82d900308a517feefa25939a5a01552a9c6
+--- /dev/null
++++ b/chrome/browser/r0_license/heartbeat_schedule.h
+@@ -0,0 +1,91 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_R0_LICENSE_HEARTBEAT_SCHEDULE_H_
++#define CHROME_BROWSER_R0_LICENSE_HEARTBEAT_SCHEDULE_H_
++
++#include <algorithm>
++#include <cstdint>
++
++// Heartbeat scheduling primitives ported from the r0browser-auth-shell
++// reference implementation. The algorithm schedules against the
++// cryptographically verified token expiry (rather than the informational
++// lease_ttl_seconds field) and bounds retries inside the remaining lease
++// window so we never deliver a request after the last verified expiry.
++
++namespace r0_license {
++namespace heartbeat {
++
++constexpr int kDefaultHeartbeatSeconds = 10;
++constexpr int kDefaultLeaseTtlSeconds = 30;
++constexpr int kRegularJitterPermille = 150;  // +/- 15%.
++constexpr int kRetryJitterPermille = 200;    // +/- 20%.
++
++struct RetryPlan {
++  bool should_retry = false;
++  std::uint32_t delay_ms = 0;
++};
++
++inline int NormalizeSeconds(int value, int fallback) {
++  return value >= 1 && value <= 24 * 60 * 60 ? value : fallback;
++}
++
++inline std::uint64_t Milliseconds(int seconds, int fallback) {
++  return static_cast<std::uint64_t>(NormalizeSeconds(seconds, fallback)) *
++         1000ULL;
++}
++
++// Reserves headroom so the next HTTP request can actually run before the lease
++// deadline. With a 30 s lease we reserve 5 s; shorter leases reserve 500 ms.
++inline std::uint64_t AttemptReserveMs(std::uint64_t ttl_ms) {
++  return std::clamp<std::uint64_t>(ttl_ms / 4ULL, 500ULL, 5000ULL);
++}
++
++inline std::uint64_t ApplyJitter(std::uint64_t value_ms, int jitter_permille,
++                                 int maximum_absolute_permille) {
++  const int bounded = std::clamp(jitter_permille, -maximum_absolute_permille,
++                                 maximum_absolute_permille);
++  return value_ms *
++         static_cast<std::uint64_t>(1000 + bounded) / 1000ULL;
++}
++
++inline std::uint32_t RegularDelayForRemainingMs(int heartbeat_seconds,
++                                                std::uint64_t remaining_ms,
++                                                int jitter_permille) {
++  if (remaining_ms == 0) return 0;
++  const std::uint64_t heartbeat_ms =
++      Milliseconds(heartbeat_seconds, kDefaultHeartbeatSeconds);
++  const std::uint64_t reserve_ms = AttemptReserveMs(remaining_ms);
++  if (remaining_ms <= reserve_ms) return 1;
++  const std::uint64_t jittered_ms =
++      ApplyJitter(heartbeat_ms, jitter_permille, kRegularJitterPermille);
++  return static_cast<std::uint32_t>(std::max<std::uint64_t>(
++      1ULL, std::min(jittered_ms, remaining_ms - reserve_ms)));
++}
++
++inline RetryPlan RetryDelayForRemainingMs(unsigned int consecutive_failures,
++                                          int heartbeat_seconds,
++                                          std::uint64_t remaining_ms,
++                                          int jitter_permille) {
++  const std::uint64_t reserve_ms = AttemptReserveMs(remaining_ms);
++  if (consecutive_failures == 0 || remaining_ms <= reserve_ms) return {};
++  const std::uint64_t heartbeat_ms =
++      Milliseconds(heartbeat_seconds, kDefaultHeartbeatSeconds);
++  const unsigned int shift = std::min(consecutive_failures - 1U, 3U);
++  const std::uint64_t exponential_ms = 500ULL << shift;
++  const std::uint64_t retry_cap_ms =
++      std::min<std::uint64_t>(
++          4000ULL, std::max<std::uint64_t>(1000ULL, heartbeat_ms / 2ULL));
++  const std::uint64_t jittered_ms =
++      ApplyJitter(std::min(exponential_ms, retry_cap_ms), jitter_permille,
++                  kRetryJitterPermille);
++  const std::uint64_t delay = std::max<std::uint64_t>(
++      1ULL, std::min(jittered_ms, remaining_ms - reserve_ms));
++  return {true, static_cast<std::uint32_t>(delay)};
++}
++
++}  // namespace heartbeat
++}  // namespace r0_license
++
++#endif  // CHROME_BROWSER_R0_LICENSE_HEARTBEAT_SCHEDULE_H_
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/install_identity.h b/chrome/browser/r0_license/install_identity.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..e76491c0dd35775940a23737ffbd13b41c1f3449
+--- /dev/null
++++ b/chrome/browser/r0_license/install_identity.h
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_R0_LICENSE_INSTALL_IDENTITY_H_
++#define CHROME_BROWSER_R0_LICENSE_INSTALL_IDENTITY_H_
++
++#include <string>
++
++namespace r0_license {
++
++// Loads the per-user installation identifier. On first use a random UUID is
++// generated and persisted under LocalAppData with DPAPI protection. Corruption
++// or inability to decrypt fails closed: the caller must NOT silently generate
++// a new identity because doing so would inflate the user's active instance
++// count on the server.
++bool LoadOrCreateInstallId(std::string* install_id, std::string* error);
++
++}  // namespace r0_license
++
++#endif  // CHROME_BROWSER_R0_LICENSE_INSTALL_IDENTITY_H_
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/r0_license_monitor.cc b/chrome/browser/r0_license/r0_license_monitor.cc
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa2cf1b9240bc6864b5209df7975f7167e13ed18
+--- /dev/null
++++ b/chrome/browser/r0_license/r0_license_monitor.cc
+@@ -0,0 +1,678 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifdef UNSAFE_BUFFERS_BUILD
++// TODO(crbug.com/41496758): Convert pointer arithmetic to base::span.
++#pragma allow_unsafe_buffers
++#endif
++
++#include "chrome/browser/r0_license/r0_license_monitor.h"
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <random>
++#include <string>
++#include <utility>
++
++#include "base/base64.h"
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/environment.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/logging.h"
++#include "base/process/process.h"
++#include "base/rand_util.h"
++#include "base/strings/stringprintf.h"
++#include "base/strings/cstring_view.h"
++#include "base/strings/string_util.h"
++#include "base/time/time.h"
++#include "base/uuid.h"
++#include "base/values.h"
++#include "chrome/browser/browser_process.h"
++#include "chrome/browser/r0_license/auth_build_config.h"
++#include "chrome/browser/r0_license/heartbeat_schedule.h"
++#include "chrome/browser/r0_license/install_identity.h"
++#include "content/public/browser/browser_thread.h"
++#include "net/base/load_flags.h"
++#include "net/traffic_annotation/network_traffic_annotation.h"
++#include "services/network/public/cpp/resource_request.h"
++#include "services/network/public/cpp/simple_url_loader.h"
++#include "third_party/boringssl/src/include/openssl/crypto.h"
++#include "url/gurl.h"
++
++namespace r0_license {
++namespace {
++
++// Switch / environment names.
++constexpr char kSwitchApiKey[] = "r0-api-key";
++constexpr char kSwitchApiBase[] = "r0-api-base";
++constexpr char kEnvApiKey[] = "R0_API_KEY";
++constexpr char kEnvApiBase[] = "R0_API_BASE";
++
++// Server endpoints.
++constexpr char kStartPath[] = "/api/v1/client/api-key-leases/start";
++constexpr char kAlivePath[] = "/api/v1/client/api-key-leases/alive";
++constexpr char kEndPath[] = "/api/v1/client/api-key-leases/end";
++
++// Network and timing.
++constexpr int kMaxStartRetries = 3;            // start only.
++constexpr int kMaxInitAttempts = 10;           // ~20 s wait for URL factory.
++constexpr base::TimeDelta kInitStartDelay = base::Seconds(3);
++constexpr base::TimeDelta kInitPollInterval = base::Seconds(2);
++constexpr base::TimeDelta kRequestTimeout = base::Seconds(10);
++
++std::string TrimTrailingSlash(std::string url) {
++  while (!url.empty() && url.back() == '/') url.pop_back();
++  return url;
++}
++
++std::optional<std::string> GetSwitchOrEnv(const std::string& switch_name,
++                                          base::cstring_view env_name) {
++  auto* cmd = base::CommandLine::ForCurrentProcess();
++  if (cmd->HasSwitch(switch_name)) {
++    std::string value = cmd->GetSwitchValueASCII(switch_name);
++    if (!value.empty()) return value;
++  }
++  std::unique_ptr<base::Environment> env = base::Environment::Create();
++  if (env) {
++    std::optional<std::string> value = env->GetVar(env_name);
++    if (value && !value->empty()) return value;
++  }
++  return std::nullopt;
++}
++
++bool ValidateApiBase(const std::string& base, std::string* error) {
++  GURL url(base);
++  if (!url.is_valid() || url.has_query() || url.has_ref() ||
++      url.has_username() || url.has_password() || !url.has_host()) {
++    if (error) *error = "the configured authorization service URL is invalid";
++    return false;
++  }
++  if (!url.SchemeIs("https")) {
++    if (error) *error = "production authorization requires HTTPS";
++    return false;
++  }
++  return true;
++}
++
++int RandomJitterPermille(int max_abs) {
++  static std::mt19937 generator([] {
++    std::random_device source;
++    std::seed_seq seed{source(), source(),
++                       static_cast<unsigned int>(base::GetCurrentProcId()),
++                       static_cast<unsigned int>(
++                           base::Time::Now().InMillisecondsSinceUnixEpoch())};
++    return std::mt19937(seed);
++  }());
++  std::uniform_int_distribution<int> distribution(-max_abs, max_abs);
++  return distribution(generator);
++}
++
++constexpr net::NetworkTrafficAnnotationTag kLeaseTrafficAnnotation =
++    net::DefineNetworkTrafficAnnotation("r0_license_lease", R"(
++        semantics {
++          sender: "R0Browser API Key Lease Monitor"
++          description:
++            "Periodically reports a per-process instance id and HMAC-signed "
++            "lease proof to the r0browser authorization service. The browser "
++            "forwards the API key only at startup; subsequent heartbeats use "
++            "an Ed25519-signed token."
++          data: "Ed25519-signed lease token, lease secret HMAC proof, "
++                "16-byte nonce, monotonic lease sequence, install/instance "
++                "identifiers, platform and client version."
++          destination: OTHER
++          user_data {
++            type: NONE
++          }
++          last_reviewed: "2026-09-17"
++        }
++        policy {
++          cookies_allowed: NO
++          setting:
++            "Compiled into the customized fingerprint browser and cannot be "
++            "disabled at runtime."
++        })");
++
++}  // namespace
++
++R0LicenseMonitor::R0LicenseMonitor() = default;
++R0LicenseMonitor::~R0LicenseMonitor() = default;
++
++// static
++R0LicenseMonitor* R0LicenseMonitor::GetInstance() {
++  static R0LicenseMonitor* instance = new R0LicenseMonitor();
++  return instance;
++}
++
++void R0LicenseMonitor::Start() {
++  if (started_) return;
++  started_ = true;
++  content::GetUIThreadTaskRunner({})->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(&R0LicenseMonitor::TryInit,
++                     weak_ptr_factory_.GetWeakPtr(), 0),
++      kInitStartDelay);
++}
++
++void R0LicenseMonitor::Shutdown() {
++  if (!valid_ || closing_) {
++    // Nothing to clean up; let the process exit and the TTL expire server-side.
++    return;
++  }
++  closing_ = true;
++  heartbeat_timer_.Stop();
++  SendEndLease();
++}
++
++void R0LicenseMonitor::TryInit(int attempt) {
++  if (closing_) return;
++  if (!g_browser_process || !g_browser_process->shared_url_loader_factory()) {
++    if (attempt < kMaxInitAttempts) {
++      init_retry_timer_.Start(
++          FROM_HERE, kInitPollInterval,
++          base::BindOnce(&R0LicenseMonitor::TryInit,
++                         weak_ptr_factory_.GetWeakPtr(), attempt + 1));
++      return;
++    }
++    HandleFatal("browser network context was never ready");
++    return;
++  }
++  InitOnUiThread();
++}
++
++void R0LicenseMonitor::InitOnUiThread() {
++  if (closing_) return;
++  if (!ResolveApiKey()) {
++    HandleFatal(
++        "missing or invalid API key. Use --r0-api-key or R0_API_KEY.");
++    return;
++  }
++  api_key_hash_ = Sha256Hex(api_key_);
++  if (api_key_hash_.empty()) {
++    HandleFatal("unable to hash API key");
++    return;
++  }
++  std::string public_key_error;
++  if (!ValidateEd25519PublicKeyConfig(
++          R0_AUTH_ED25519_PUBLIC_KEY_X509_BASE64, &public_key_error)) {
++    HandleFatal("embedded authorization public key is invalid: " +
++                public_key_error);
++    return;
++  }
++  if (!ResolveApiBase()) {
++    HandleFatal("missing or invalid API base URL");
++    return;
++  }
++  std::string install_error;
++  if (!LoadOrCreateInstallId(&install_id_, &install_error)) {
++    HandleFatal("install identity: " + install_error);
++    return;
++  }
++  GenerateInstanceId();
++  if (instance_id_.empty()) {
++    HandleFatal("unable to generate a process instance identity");
++    return;
++  }
++
++  // Secure-clear api_key now that its hash is derived.
++  OPENSSL_cleanse(const_cast<char*>(api_key_.data()), api_key_.size());
++  api_key_.clear();
++
++  LOG(INFO) << "[r0_license] starting lease against " << api_base_
++            << " install_id=" << install_id_
++            << " instance_id=" << instance_id_;
++
++  StartLease();
++}
++
++bool R0LicenseMonitor::ResolveApiKey() {
++  std::optional<std::string> value = GetSwitchOrEnv(kSwitchApiKey, kEnvApiKey);
++  if (!value || value->empty() || value->size() > 500) return false;
++  api_key_ = *value;
++  return true;
++}
++
++bool R0LicenseMonitor::ResolveApiBase() {
++  std::string value = R0_AUTH_PRODUCTION_API_BASE;
++  std::optional<std::string> override =
++      GetSwitchOrEnv(kSwitchApiBase, kEnvApiBase);
++  if (override && !override->empty()) value = *override;
++  value = TrimTrailingSlash(value);
++  std::string err;
++  if (!ValidateApiBase(value, &err)) {
++    LOG(ERROR) << "[r0_license] " << err << ": " << value;
++    return false;
++  }
++  api_base_ = value;
++  url_loader_factory_ = g_browser_process->shared_url_loader_factory();
++  if (!url_loader_factory_) {
++    LOG(ERROR) << "[r0_license] URL loader factory not available";
++    return false;
++  }
++  return true;
++}
++
++void R0LicenseMonitor::GenerateInstanceId() {
++  instance_id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
++}
++
++void R0LicenseMonitor::StartLease() {
++  if (closing_) return;
++  base::DictValue dict;
++  dict.Set("api_key", api_key_);
++  dict.Set("install_id", install_id_);
++  dict.Set("instance_id", instance_id_);
++  dict.Set("platform", R0_AUTH_PLATFORM);
++  dict.Set("version", R0_AUTH_CLIENT_VERSION);
++  std::string body;
++  if (!base::JSONWriter::Write(dict, &body) || body.empty()) {
++    HandleFatal("unable to serialize start request body");
++    return;
++  }
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL(api_base_ + kStartPath);
++  request->method = "POST";
++  request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_BYPASS_CACHE;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->headers.SetHeader("Content-Type", "application/json");
++  request->headers.SetHeader("Accept", "application/json");
++
++  auto loader = network::SimpleURLLoader::Create(std::move(request),
++                                                 kLeaseTrafficAnnotation);
++  loader->AttachStringForUpload(body, "application/json");
++  loader->SetTimeoutDuration(kRequestTimeout);
++  loader->SetAllowHttpErrorResults(false);
++  loader->DownloadToString(
++      url_loader_factory_.get(),
++      base::BindOnce(&R0LicenseMonitor::OnStartResponse,
++                     weak_ptr_factory_.GetWeakPtr()),
++      kMaxResponseBytes);
++  active_loader_ = std::move(loader);
++}
++
++void R0LicenseMonitor::OnStartResponse(std::optional<std::string> body) {
++  active_loader_.reset();
++  if (closing_) return;
++
++  if (!body) {
++    // Retryable: brief backoff and try up to kMaxStartRetries.
++    if (start_retries_ < kMaxStartRetries) {
++      const int delay_ms = 250 << start_retries_;
++      ++start_retries_;
++      content::GetUIThreadTaskRunner({})->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(&R0LicenseMonitor::StartLease,
++                         weak_ptr_factory_.GetWeakPtr()),
++          base::Milliseconds(delay_ms));
++      return;
++    }
++    HandleFatal(
++        "the authorization service is temporarily unavailable; the API key "
++        "was not rejected");
++    return;
++  }
++  start_retries_ = 0;
++
++  // Validate Content-Type / size before trusting the body.
++  // SimpleURLLoader does not currently surface Content-Type via the
++  // std::string overload; size cap was enforced by DownloadToString.
++  if (body->size() > kMaxResponseBytes) {
++    HandleFatal("the authorization service returned an oversized response");
++    return;
++  }
++
++  auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
++  if (!parsed) {
++    HandleFatal("the authorization service returned malformed JSON");
++    return;
++  }
++  std::optional<bool> valid_opt = parsed->FindBool("valid");
++  if (!valid_opt) {
++    HandleFatal("the authorization service response is missing the valid flag");
++    return;
++  }
++  if (!*valid_opt) {
++    HandleFatal("the API key or its entitlement was rejected");
++    return;
++  }
++
++  const std::string* lease_id_ptr = parsed->FindString("lease_id");
++  const std::string* token_ptr = parsed->FindString("token");
++  const std::string* secret_ptr = parsed->FindString("lease_secret");
++  if (!lease_id_ptr || lease_id_ptr->empty() || lease_id_ptr->size() > 64 ||
++      !token_ptr || !secret_ptr) {
++    HandleFatal("the authorization service returned an incomplete lease");
++    return;
++  }
++
++  std::array<std::uint8_t, kLeaseSecretBytes> secret{};
++  if (!DecodeLeaseSecret(*secret_ptr, &secret)) {
++    HandleFatal("the authorization service returned an invalid lease secret");
++    return;
++  }
++  OPENSSL_cleanse(const_cast<char*>(secret_ptr->data()), secret_ptr->size());
++
++  std::optional<int> heartbeat_opt = parsed->FindInt("heartbeat_interval_seconds");
++  if (!heartbeat_opt || *heartbeat_opt < 1 || *heartbeat_opt > 24 * 60 * 60) {
++    HandleFatal("the authorization service returned an invalid heartbeat interval");
++    return;
++  }
++  std::optional<int> seq_opt = parsed->FindInt("token_sequence");
++  if (!seq_opt || *seq_opt < 1) {
++    HandleFatal("the authorization service returned an invalid token sequence");
++    return;
++  }
++
++  const std::uint64_t now_unix = UnixTimeMilliseconds();
++  VerificationContext ctx{
++      api_key_hash_, *lease_id_ptr, install_id_, instance_id_,
++      R0_AUTH_PLATFORM, R0_AUTH_CLIENT_VERSION,
++      static_cast<std::int64_t>(*seq_opt), now_unix};
++  VerifiedToken verified;
++  std::string verify_error;
++  if (!VerifyLeaseToken(*token_ptr, R0_AUTH_ED25519_PUBLIC_KEY_X509_BASE64,
++                        ctx, &verified, &verify_error)) {
++    HandleFatal("the signed lease token failed verification: " + verify_error);
++    return;
++  }
++
++  // Commit lease state and arm the first heartbeat.
++  lease_id_ = *lease_id_ptr;
++  token_ = *token_ptr;
++  lease_secret_ = secret;
++  OPENSSL_cleanse(secret.data(), secret.size());
++  token_sequence_ = verified.sequence;
++  heartbeat_seconds_ = heartbeat::NormalizeSeconds(
++      *heartbeat_opt, heartbeat::kDefaultHeartbeatSeconds);
++  valid_ = true;
++
++  // Translate the verified wall-clock expiry into a monotonic tick deadline.
++  // Reserve the gap between issued_at and now so a clock skew never inflates
++  // the lease beyond what the server actually signed.
++  const std::uint64_t max_remaining_ms =
++      verified.expires_at_unix_ms - verified.issued_at_unix_ms;
++  const std::uint64_t remaining_ms = std::min(
++      verified.expires_at_unix_ms - now_unix, max_remaining_ms);
++  lease_deadline_tick_ = base::TimeTicks::Now() +
++                          base::Milliseconds(
++                              static_cast<std::int64_t>(remaining_ms));
++
++  pending_alive_body_.clear();
++  pending_alive_sequence_ = 0;
++  consecutive_heartbeat_failures_ = 0;
++
++  if (!ScheduleRegularHeartbeat()) {
++    HandleFatal("the signed license lease is already expired");
++  }
++}
++
++bool R0LicenseMonitor::ScheduleRegularHeartbeat() {
++  if (!valid_) return false;
++  const base::TimeDelta remaining = lease_deadline_tick_ - base::TimeTicks::Now();
++  const std::uint64_t remaining_ms =
++      remaining.is_negative() ? 0ULL : static_cast<std::uint64_t>(remaining.InMilliseconds());
++  if (remaining_ms == 0) return false;
++  const std::uint32_t delay_ms = heartbeat::RegularDelayForRemainingMs(
++      heartbeat_seconds_, remaining_ms,
++      RandomJitterPermille(heartbeat::kRegularJitterPermille));
++  if (delay_ms == 0) return false;
++  heartbeat_timer_.Start(FROM_HERE, base::Milliseconds(delay_ms),
++                         base::BindRepeating(&R0LicenseMonitor::HeartbeatTick,
++                                             weak_ptr_factory_.GetWeakPtr()));
++  return true;
++}
++
++void R0LicenseMonitor::HeartbeatTick() {
++  if (closing_ || !valid_) return;
++  const base::TimeDelta remaining = lease_deadline_tick_ - base::TimeTicks::Now();
++  if (remaining.is_negative() || remaining.is_zero()) {
++    HandleFatal("the signed license lease expired before the next heartbeat");
++    return;
++  }
++  if (!BeginHeartbeat()) {
++    ++consecutive_heartbeat_failures_;
++    if (!ScheduleHeartbeatRetry()) {
++      HandleFatal(
++          "the heartbeat could not be started before signed expiry");
++    }
++  }
++}
++
++bool R0LicenseMonitor::BeginHeartbeat() {
++  if (!valid_) return false;
++  if (pending_alive_body_.empty()) {
++    LeaseProof proof;
++    if (!CreateLeaseProof("alive", lease_id_, install_id_, instance_id_,
++                          token_sequence_ + 1, token_, lease_secret_,
++                          &proof)) {
++      return false;
++    }
++    base::DictValue dict;
++    dict.Set("token", token_);
++    dict.Set("install_id", install_id_);
++    dict.Set("instance_id", instance_id_);
++    dict.Set("lease_id", lease_id_);
++    dict.Set("sequence", static_cast<int>(proof.sequence));
++    dict.Set("nonce", proof.nonce);
++    dict.Set("proof", proof.proof);
++    if (!base::JSONWriter::Write(dict, &pending_alive_body_)) {
++      pending_alive_body_.clear();
++      return false;
++    }
++    pending_alive_sequence_ = proof.sequence;
++  }
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL(api_base_ + kAlivePath);
++  request->method = "POST";
++  request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_BYPASS_CACHE;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->headers.SetHeader("Content-Type", "application/json");
++  request->headers.SetHeader("Accept", "application/json");
++
++  auto loader = network::SimpleURLLoader::Create(std::move(request),
++                                                 kLeaseTrafficAnnotation);
++  loader->AttachStringForUpload(pending_alive_body_, "application/json");
++  loader->SetTimeoutDuration(kRequestTimeout);
++  loader->DownloadToString(
++      url_loader_factory_.get(),
++      base::BindOnce(&R0LicenseMonitor::OnHeartbeatResponse,
++                     weak_ptr_factory_.GetWeakPtr()),
++      kMaxResponseBytes);
++  active_loader_ = std::move(loader);
++  return true;
++}
++
++void R0LicenseMonitor::OnHeartbeatResponse(
++    std::optional<std::string> body) {
++  active_loader_.reset();
++  if (closing_) return;
++
++  if (!body) {
++    // Network error or timeout: keep pending_alive_body so the next retry
++    // re-sends the exact same JSON (protocol §8 idempotency).
++    ++consecutive_heartbeat_failures_;
++    if (!ScheduleHeartbeatRetry()) {
++      HandleFatal(
++          "the heartbeat could not be renewed before signed expiry");
++    }
++    return;
++  }
++
++  if (body->size() > kMaxResponseBytes) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the authorization service returned an oversized response");
++    return;
++  }
++
++  auto parsed = base::JSONReader::ReadDict(*body, base::JSON_PARSE_RFC);
++  if (!parsed) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the authorization service returned malformed JSON");
++    return;
++  }
++
++  std::optional<bool> valid_opt = parsed->FindBool("valid");
++  if (!valid_opt || !*valid_opt) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("lease renewal was rejected");
++    return;
++  }
++  const std::string* token_ptr = parsed->FindString("token");
++  std::optional<int> seq_opt = parsed->FindInt("token_sequence");
++  std::optional<int> heartbeat_opt = parsed->FindInt("heartbeat_interval_seconds");
++  if (!token_ptr || !seq_opt || !heartbeat_opt) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the authorization service returned an incomplete renewal");
++    return;
++  }
++  if (static_cast<std::int64_t>(*seq_opt) != pending_alive_sequence_) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the renewal token sequence does not match our request");
++    return;
++  }
++  if (*heartbeat_opt < 1 || *heartbeat_opt > 24 * 60 * 60) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the renewal heartbeat interval is invalid");
++    return;
++  }
++
++  const std::uint64_t now_unix = UnixTimeMilliseconds();
++  VerificationContext ctx{
++      api_key_hash_, lease_id_, install_id_, instance_id_,
++      R0_AUTH_PLATFORM, R0_AUTH_CLIENT_VERSION,
++      pending_alive_sequence_, now_unix};
++  VerifiedToken verified;
++  std::string verify_error;
++  if (!VerifyLeaseToken(*token_ptr, R0_AUTH_ED25519_PUBLIC_KEY_X509_BASE64,
++                        ctx, &verified, &verify_error)) {
++    OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                    pending_alive_body_.size());
++    pending_alive_body_.clear();
++    HandleFatal("the renewed lease token failed verification: " + verify_error);
++    return;
++  }
++
++  // Commit new lease state and clear the in-flight body (success path).
++  token_ = *token_ptr;
++  // lease_secret_ is bound to a single lease and persists across renewals
++  // until the next start; the demo reference behaves identically.
++  token_sequence_ = verified.sequence;
++  heartbeat_seconds_ = heartbeat::NormalizeSeconds(
++      *heartbeat_opt, heartbeat_seconds_);
++  consecutive_heartbeat_failures_ = 0;
++
++  const std::uint64_t max_remaining_ms =
++      verified.expires_at_unix_ms - verified.issued_at_unix_ms;
++  const std::uint64_t remaining_ms = std::min(
++      verified.expires_at_unix_ms - now_unix, max_remaining_ms);
++  lease_deadline_tick_ = base::TimeTicks::Now() +
++                          base::Milliseconds(static_cast<int64_t>(remaining_ms));
++
++  OPENSSL_cleanse(const_cast<char*>(pending_alive_body_.data()),
++                  pending_alive_body_.size());
++  pending_alive_body_.clear();
++  pending_alive_sequence_ = 0;
++
++  if (closing_) {
++    BeginClose();
++  } else if (!ScheduleRegularHeartbeat()) {
++    HandleFatal("the signed license lease has expired");
++  }
++}
++
++bool R0LicenseMonitor::ScheduleHeartbeatRetry() {
++  if (!valid_) return false;
++  const base::TimeDelta remaining = lease_deadline_tick_ - base::TimeTicks::Now();
++  const std::uint64_t remaining_ms =
++      remaining.is_negative() ? 0ULL : static_cast<std::uint64_t>(remaining.InMilliseconds());
++  const auto plan = heartbeat::RetryDelayForRemainingMs(
++      consecutive_heartbeat_failures_, heartbeat_seconds_, remaining_ms,
++      RandomJitterPermille(heartbeat::kRetryJitterPermille));
++  if (!plan.should_retry) return false;
++  heartbeat_timer_.Start(
++      FROM_HERE, base::Milliseconds(plan.delay_ms),
++      base::BindRepeating(&R0LicenseMonitor::HeartbeatTick,
++                          weak_ptr_factory_.GetWeakPtr()));
++  return true;
++}
++
++void R0LicenseMonitor::BeginClose() {
++  if (closing_) return;
++  closing_ = true;
++  heartbeat_timer_.Stop();
++  valid_ = false;
++  SendEndLease();
++}
++
++void R0LicenseMonitor::SendEndLease() {
++  if (lease_id_.empty()) return;
++  if (active_loader_) return;
++  LeaseProof proof;
++  if (!CreateLeaseProof("end", lease_id_, install_id_, instance_id_,
++                        token_sequence_ + 1, token_, lease_secret_, &proof)) {
++    return;
++  }
++  base::DictValue dict;
++  dict.Set("token", token_);
++  dict.Set("install_id", install_id_);
++  dict.Set("instance_id", instance_id_);
++  dict.Set("lease_id", lease_id_);
++  dict.Set("sequence", static_cast<int>(proof.sequence));
++  dict.Set("nonce", proof.nonce);
++  dict.Set("proof", proof.proof);
++  std::string body;
++  if (!base::JSONWriter::Write(dict, &body)) return;
++
++  auto request = std::make_unique<network::ResourceRequest>();
++  request->url = GURL(api_base_ + kEndPath);
++  request->method = "POST";
++  request->load_flags = net::LOAD_DISABLE_CACHE | net::LOAD_BYPASS_CACHE;
++  request->credentials_mode = network::mojom::CredentialsMode::kOmit;
++  request->headers.SetHeader("Content-Type", "application/json");
++  request->headers.SetHeader("Accept", "application/json");
++
++  auto loader = network::SimpleURLLoader::Create(std::move(request),
++                                                 kLeaseTrafficAnnotation);
++  loader->AttachStringForUpload(body, "application/json");
++  loader->SetTimeoutDuration(kRequestTimeout);
++  // Best effort: don't keep the user waiting on shutdown for an end ack.
++  loader->DownloadToString(
++      url_loader_factory_.get(),
++      base::BindOnce(&R0LicenseMonitor::OnEndResponse,
++                     weak_ptr_factory_.GetWeakPtr()),
++      kMaxResponseBytes);
++  active_loader_ = std::move(loader);
++}
++
++void R0LicenseMonitor::OnEndResponse(std::optional<std::string> body) {
++  active_loader_.reset();
++  // End is best-effort. Either accepted or not, we are shutting down.
++}
++
++void R0LicenseMonitor::HandleFatal(const std::string& reason) {
++  LOG(ERROR) << "[r0_license] FATAL: " << reason;
++  closing_ = true;
++  valid_ = false;
++  heartbeat_timer_.Stop();
++  base::Process::TerminateCurrentProcessImmediately(1);
++}
++
++}  // namespace r0_license
+\ No newline at end of file
+diff --git a/chrome/browser/r0_license/r0_license_monitor.h b/chrome/browser/r0_license/r0_license_monitor.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..1506a51474599b327661e2cbe353258608912ebb
+--- /dev/null
++++ b/chrome/browser/r0_license/r0_license_monitor.h
+@@ -0,0 +1,122 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// ★ Fingerprint: 联网心跳授权（R0Browser API Key 租约 v2）
++//
++// 本模块替代旧的 jwt_license_monitor.cc，实现
++// API-KEY-LEASES-PRODUCTION.md 所述的 start / alive / end 三段式租约链路：
++//   start:  POST /api/v1/client/api-key-leases/start
++//           api_key + install_id + instance_id + platform + version
++//   alive:  POST /api/v1/client/api-key-leases/alive
++//           token + (lease_id, install, instance) + sequence + nonce + proof
++//           proof = base64url(HMAC-SHA256(lease_secret, canonical))
++//   end:    同 alive，但 operation="end"
++// 每段响应的 token 由服务端 Ed25519 签名，客户端用编译期内置公钥验签。
++// 客户端只用 token 的 expires_at 计算剩余寿命，不信任 lease_ttl_seconds。
++// alive 重试必须复用同一份请求体（protocol §8 的幂等约束）。
++
++#ifndef CHROME_BROWSER_R0_LICENSE_R0_LICENSE_MONITOR_H_
++#define CHROME_BROWSER_R0_LICENSE_R0_LICENSE_MONITOR_H_
++
++#include <array>
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "chrome/browser/r0_license/auth_security.h"
++#include "services/network/public/cpp/shared_url_loader_factory.h"
++
++namespace network {
++class SimpleURLLoader;
++}  // namespace network
++
++namespace r0_license {
++
++class R0LicenseMonitor {
++ public:
++  R0LicenseMonitor(const R0LicenseMonitor&) = delete;
++  R0LicenseMonitor& operator=(const R0LicenseMonitor&) = delete;
++
++  static R0LicenseMonitor* GetInstance();
++
++  // 在 ChromeBrowserMainParts::PostBrowserStart 中调用。
++  // 内部延迟到主消息循环运行、网络上下文就绪后再初始化。
++  void Start();
++
++  // 在浏览器进程退出前调用，尽力发送 end 让服务端立即释放实例额度。
++  void Shutdown();
++
++  // 当前是否已通过 start + token 验签（UI 模块可以用来禁用授权功能）。
++  bool IsAuthorized() const { return valid_; }
++
++ private:
++  R0LicenseMonitor();
++  ~R0LicenseMonitor();
++
++  void TryInit(int attempt);
++  void InitOnUiThread();
++
++  bool ResolveApiBase();
++  bool ResolveApiKey();
++  void GenerateInstanceId();
++
++  void StartLease();
++  void OnStartResponse(std::optional<std::string> body);
++
++  bool ScheduleRegularHeartbeat();
++  void HeartbeatTick();
++  bool BeginHeartbeat();
++  void OnHeartbeatResponse(std::optional<std::string> body);
++  bool ScheduleHeartbeatRetry();
++
++  void BeginClose();
++  void SendEndLease();
++  void OnEndResponse(std::optional<std::string> body);
++
++  void HandleFatal(const std::string& reason);
++
++  bool started_ = false;
++  bool closing_ = false;
++  bool valid_ = false;
++
++  // Configuration.
++  std::string api_base_;
++  std::string api_key_;            // secure-cleared after use.
++  std::string api_key_hash_;
++
++  // Stable identity.
++  std::string install_id_;
++  std::string instance_id_;
++
++  // Lease state.
++  std::string lease_id_;
++  std::string token_;
++  std::array<std::uint8_t, kLeaseSecretBytes> lease_secret_{};
++  std::int64_t token_sequence_ = 0;
++  base::TimeTicks lease_deadline_tick_;
++
++  // Heartbeat scheduling.
++  int heartbeat_seconds_ = 10;
++  unsigned int consecutive_heartbeat_failures_ = 0;
++  unsigned int start_retries_ = 0;
++
++  // Idempotent retry state for alive (§8 of the protocol).
++  std::string pending_alive_body_;
++  std::int64_t pending_alive_sequence_ = 0;
++
++  scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
++  std::unique_ptr<network::SimpleURLLoader> active_loader_;
++
++  base::RepeatingTimer heartbeat_timer_;
++  base::OneShotTimer init_retry_timer_;
++  base::WeakPtrFactory<R0LicenseMonitor> weak_ptr_factory_{this};
++};
++
++}  // namespace r0_license
++
++#endif  // CHROME_BROWSER_R0_LICENSE_R0_LICENSE_MONITOR_H_
+\ No newline at end of file
+-- 
+2.46.0.windows.1
+

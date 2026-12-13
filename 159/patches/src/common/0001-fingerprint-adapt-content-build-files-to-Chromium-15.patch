@@ -1,0 +1,48 @@
+From 4df960f3e16859817fee6b72267a0e6309fa689c Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sun, 13 Dec 2026 20:47:26 +0800
+Subject: [PATCH] fingerprint: adapt content build files to Chromium 159
+
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index ad9d0a1afe6de0a8b3efe52bddda95efcac367b0..b42f5cfa800da86365a33aa9d0e1ef162eaec155 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -1071,22 +1071,6 @@ source_set("browser") {
+     "find_request_manager.cc",
+     "find_request_manager.h",
+     "fingerprint_authorization.cc",
+-    "../public/browser/fingerprint_authorization.h",
+-    "first_party_sets/database/first_party_sets_database.cc",
+-    "first_party_sets/database/first_party_sets_database.h",
+-    "first_party_sets/first_party_set_parser.cc",
+-    "first_party_sets/first_party_set_parser.h",
+-    "first_party_sets/first_party_sets_handler_database_helper.cc",
+-    "first_party_sets/first_party_sets_handler_database_helper.h",
+-    "first_party_sets/first_party_sets_handler_impl.h",
+-    "first_party_sets/first_party_sets_handler_impl_instance.cc",
+-    "first_party_sets/first_party_sets_handler_impl_instance.h",
+-    "first_party_sets/first_party_sets_loader.cc",
+-    "first_party_sets/first_party_sets_loader.h",
+-    "first_party_sets/first_party_sets_overrides_policy.cc",
+-    "first_party_sets/first_party_sets_overrides_policy.h",
+-    "first_party_sets/first_party_sets_site_data_remover.cc",
+-    "first_party_sets/first_party_sets_site_data_remover.h",
+     "font_access/font_access_manager.cc",
+     "font_access/font_access_manager.h",
+     "font_access/font_enumeration_cache.cc",
+diff --git a/content/public/browser/BUILD.gn b/content/public/browser/BUILD.gn
+index 08510753e671aefae3e57b11b25ef7de999a68c5..95df3090e8c3eba38045c77c00d03f97c088cbce 100644
+--- a/content/public/browser/BUILD.gn
++++ b/content/public/browser/BUILD.gn
+@@ -191,6 +191,7 @@ source_set("browser_sources") {
+     "file_system_access_write_item.cc",
+     "file_system_access_write_item.h",
+     "file_url_loader.h",
++    "fingerprint_authorization.h",
+     "focused_node_details.h",
+     "font_list_async.h",
+     "frame_accept_header.cc",
+-- 
+2.46.0.windows.1
+

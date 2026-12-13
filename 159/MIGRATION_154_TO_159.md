@@ -1,0 +1,203 @@
+# Chromium 154 → 159 实际迁移记录
+
+> 记录日期：2026-12-13
+>
+> 状态：源码迁移、Release 编译、未授权基线回归和补丁干净重建均已验证。后续人工指纹测试“大致通过”，但 Canvas 仍有问题，因此本目录是当前检查点，不是最终全功能验收版本。
+
+## 1. 固定版本和提交
+
+| 项目 | 值 |
+|---|---|
+| 旧 Chromium | `154.0.8033.0` |
+| 旧 `src` 官方基线 | `bbbfd22b56d9df22e578e9faf55b286714b7303c` |
+| 154 原始自定义提交 | `325cea974198c8a6ecd931598856c0a63ec8c230` |
+| 154 工作区快照 | `bf6849b8c30f95fedbe908becac86bf643e7d8c9` |
+| 154 规范化分支 | `prepare/clearcote-154` |
+| 154 规范化 tip | `1502d71bda09e202c18429b35fd4e82488d3e3d6` |
+| 154 规范化提交数 | 16：1 个原始大提交 + 15 个整理提交 |
+| 新 Chromium | `159.0.8154.105` |
+| 新 `src` 官方基线 | `6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e` |
+| 当前开发分支 | `custom-159` |
+| 当前自定义 tip | `b701a02438076c15622a1bba13b21feedab73feb` |
+| 当前自定义提交数 | 20 |
+| 当前 tracked 源码 tree | `a4a8bdf0077b93448a97be27c6f13998d2d0c8da` |
+| 159 DEPS 的 V8 基线 | `ac27cdef9f6b34eb0df0842974001cc4fcca4dbc` |
+
+以上 SHA 是复现依据。分支名和 Chromium major 版本号不能代替精确 commit。
+
+## 2. 154 先整理成可重放历史
+
+迁移不是把 `154/*.patch` 直接覆盖到 159，而是先收编旧版真实状态：
+
+1. 保留 `clearcote-154` 原始分支。
+2. 从原始提交 `325cea...` 创建 `prepare/clearcote-154`。
+3. 先将旧工作区剩余修改保存为快照 `bf6849b8c30f9`，避免遗漏 tracked/untracked 内容。
+4. 对照 `patchsets/154/cross`、`windows` 和旧工作区，把需要保留的功能整理成线性提交。
+5. 最终规范化 tip 为 `1502d71bda09e`，共 16 个自定义提交。
+6. 每个整理提交尽量带稳定 `Patch-Key`，公共功能和 Windows 专属功能分开。
+7. V8 单独整理，不把 V8 文件或 gitlink 混入 `src` 提交。
+
+154 的整理结果已经与实际工作区做过 tree 对照。后续 160/161 不应再从 154 原始大提交重新开始，而应使用最近一个已验证版本的自定义分支。
+
+## 3. 将 154 提交 Rebase 到 159
+
+实际迁移输入是 `prepare/clearcote-154`，不是仅有原始大提交的 `legacy/clearcote-154`。
+
+在 `f:\chromium\chromium-latest\src` 中，核心操作等价于：
+
+```powershell
+$OldBase = 'bbbfd22b56d9df22e578e9faf55b286714b7303c'
+$NewBase = '6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e'
+$OldTip = '1502d71bda09e202c18429b35fd4e82488d3e3d6'
+
+# 将旧仓库的规范化分支引入新主仓库，使用独立引用。
+git fetch "f:/chromium/chromium154/src" "prepare/clearcote-154:refs/remotes/legacy/prepare-clearcote-154"
+
+# 确认输入引用正是已整理的 154 tip。
+git rev-parse refs/remotes/legacy/prepare-clearcote-154
+# 应等于 1502d71bda09e202c18429b35fd4e82488d3e3d6。
+
+git switch -c migrate/src-154-to-159 refs/remotes/legacy/prepare-clearcote-154
+git rebase --onto $NewBase $OldBase
+```
+
+Rebase 完成后，16 个提交被重放到 159 基线，迁移分支 tip 为 `09ea303b5f0835d3c9465b85b6db95f759b7eea4`。随后增加：
+
+- `43431d5b4bd1c60f7762b80381b2e0d8768700ed`：补齐 159 的 Windows/Linux/macOS 平台支持。
+- `4df960f3e16859817fee6b72267a0e6309fa689c`：适配 Content GN。
+- `8a7805671a0efaea51736628a2ab02c06601a079`：适配 ICU locale API。
+- `b701a02438076c15622a1bba13b21feedab73feb`：删除已失效头文件引用。
+
+最终从 `43431d5...` 建立 `custom-159` 并提交后三项适配，形成 20 个自定义提交。
+
+## 4. 159 的语义和编译适配
+
+### 4.1 Content 构建文件
+
+Chromium 159 已改变相关模块依赖和公开头文件布局，旧补丁不能原样保留：
+
+- 删除 `content/browser/BUILD.gn` 中已失效的 `first_party_sets` 相关条目。
+- 将 `fingerprint_authorization.h` 的构建归属调整到 `content/public/browser/BUILD.gn`。
+- 不能只为了让 GN 通过而随意删除授权接口；需保持 Browser/Renderer 的授权门控调用链完整。
+
+### 4.2 ICU locale 覆盖
+
+旧 ICU 接口在 159 已不适用，改为：
+
+- `GetLanguageTagFromString()` 解析配置语言。
+- 无效输入使用 `GetKnownLanguageTag("en-US")` 回退。
+- 通过 `SetDefaultIcuLocale()` 更新 ICU 默认 locale。
+- `FingerprintManager` 作为受控 setter-key 调用方接入 `base/i18n/icubridge/default_icu_locale.h`。
+
+语言覆盖使用配置中的第一种语言，同时更新主线程和 Worker V8 isolate；没有成功 R0 授权时必须保持官方行为。
+
+### 4.3 已删除的上游头文件
+
+`chrome/browser/renderer_preferences_util.cc` 中旧 include：
+
+```text
+content/public/browser/reduce_accept_language_utils.h
+```
+
+在 159 已不存在且该 include 不再需要，删除后编译和链接通过。不能用旧版本头文件复制回新版源码的方式修复。
+
+## 5. 编译过程和故障处理
+
+构建入口：
+
+```bat
+f:\chromium\chromium-latest\build_chrome.bat
+```
+
+最终成功的 Release 构建使用 `-j 16`，最后一次增量结果：
+
+```text
+15m37.42s Build Succeeded: 2422 steps - 2.58/s
+```
+
+产物：
+
+- `src/out/Release/chrome.exe`
+- 版本：`159.0.8154.105`
+- 时间：`2026/12/13 20:41:37`
+
+实际遇到的问题：
+
+| 问题 | 原因和处理 |
+|---|---|
+| 32 并发触发 `LLVM ERROR: out of memory` | 出现在官方 `quota_manager_host.cc` 编译，先降到 16 后成功。后来脚本改为 28，但该并发尚未重新用于此次已验证二进制。 |
+| RC 报 `FileNotFoundError: [WinError 2]` | 沙箱阻止 `reg.exe`，导致 SDK 环境生成不完整；在沙箱外重新生成 `out/Release` 后 RC 和完整构建通过。 |
+| 缺少 `reduce_accept_language_utils.h` | 159 已移除该头文件；删除无用 include，而不是恢复旧文件。 |
+| Node 测试脚本最初有语法/模块问题 | 属于测试脚本问题，最终使用 `.cjs` 完成测试，没有因此修改 Chromium 源码。 |
+
+## 6. 运行时验证状态和限制
+
+### 已自动验证
+
+使用明显的测试配置但不提供有效 R0 授权，配置运行与基线运行的 11 项对照全部一致：
+
+- 导航和子资源 `Accept-Language`。
+- 主线程与 Worker 的语言、Intl locale。
+- `navigator.hardwareConcurrency` 和 Device Memory。
+- Canvas hash。
+- DNT。
+- V8 console 探针。
+
+这证明未授权路径没有提前应用配置，并保持官方 Chromium 行为。
+
+### 后续人工验证
+
+用户反馈指纹验证“大致通过”，但 Canvas 仍有问题。当前只能记录为部分通过，不能据此认定：
+
+- Canvas 全路径通过；
+- 所有授权功能均通过；
+- Linux/macOS 已通过。
+
+修复 Canvas 后必须重新检查 `toDataURL()`、`getImageData()`、不同尺寸和重复读取的一致性，同时重复未授权对照测试。
+
+R0 是唯一授权路径，不恢复 JWT。测试 BAT 和配置不得提交真实 API Key 到公共补丁仓库。
+
+## 7. 本目录补丁内容和重建证据
+
+```text
+159/
+├─ patches/src/common/       # 15 个通用 src 提交
+├─ patches/src/windows/      # 5 个 Windows 专属提交，含二进制图标
+├─ series/src/common.series
+├─ series/src/windows.series
+├─ manifest.json
+└─ MIGRATION_154_TO_159.md
+```
+
+补丁由 Git 提交使用 `git format-patch --binary --full-index` 导出。不包含：
+
+- `src/v8` gitlink 变化；
+- `third_party/dav2d/`；
+- `third_party/emoji-segmenter/upstream/`；
+- `third_party/jsoncpp/src/`；
+- 测试 BAT 中的凭据和本机 Profile。
+
+验证时在独立 worktree 的精确官方基线 `6bec2fc...` 上，先逐行读取 `common.series`，再读取 `windows.series`，对每个条目执行 `git am --3way`。20 个补丁全部无冲突应用。
+
+验证结果：
+
+| 项目 | 值 |
+|---|---|
+| 验证分支 | `verify/patch-rebuild-159` |
+| 重建 tip | `5f4c19e758bceef1cd918a667c6cca9d011a63e3` |
+| 重建提交数 | 20 |
+| 重建 tree | `a4a8bdf0077b93448a97be27c6f13998d2d0c8da` |
+| 与 `custom-159` tree 比较 | 完全一致 |
+
+common/Windows 分组应用会改变不同平台提交的相对顺序，因此重建 commit SHA 与 `custom-159` 不同；最终 tracked tree 相同才是本次等价性判断依据。
+
+## 8. Canvas 修复后的更新要求
+
+Canvas 修复应成为新的独立源码提交，不直接手改本目录已有 patch。验证完成后：
+
+1. 更新 `custom-159` tip 和自定义提交数。
+2. 重新导出受影响的 patch/series，避免新旧补丁残留。
+3. 更新 `manifest.json` 的 tip、tree 和验证结果。
+4. 再次从干净官方基线执行完整 `git am` 重建。
+5. 将本文件状态从“Canvas 待修复”改为实际测试结果。
+6. 后续 160/161 从修复并验证后的 159 分支迁移，不带着已知问题盲目升级。

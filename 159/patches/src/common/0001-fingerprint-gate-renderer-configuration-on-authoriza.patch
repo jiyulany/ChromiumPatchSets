@@ -1,0 +1,41 @@
+From 2d3d70f7926e6d79ce875996806e7039e5dcd84e Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sat, 12 Dec 2026 17:40:19 +0800
+Subject: [PATCH] fingerprint: gate renderer configuration on authorization
+
+Patch-Key: src/common/fingerprint-renderer-license-gate
+
+Source: archive/clearcote-154-worktree; overlapping cross/10 src hunks were already present in 325cea9
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index c277d3a374e129ba58d02fde93a790fa8855cce7..1fe6b0e0df3d2567974783b45b356baf9b299b1e 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -150,6 +150,7 @@
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/child_process_host.h"
+ #include "content/public/browser/devtools_agent_host.h"
++#include "content/public/browser/fingerprint_authorization.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/gpu_client.h"
+ #include "content/public/browser/isolated_context_util.h"
+@@ -3846,8 +3847,15 @@ void RenderProcessHostImpl::AppendRendererCommandLine(
+ 
+   // Pass fingerprint config to Renderer process
+   // Browser reads the file and passes JSON content (Renderer sandbox cannot access files)
++  //
++  // ★ License gate: the config is only honored after the r0 license lease
++  // has been granted and verified (content::SetFingerprintAuthorized). A
++  // renderer launched before authorization keeps stock fingerprints for its
++  // whole lifetime; if the authorization-failure exit path is ever patched
++  // out, no renderer ever receives fingerprint modifications.
+   const base::CommandLine* browser_cmd = base::CommandLine::ForCurrentProcess();
+-  if (browser_cmd->HasSwitch("fingerprint-config")) {
++  if (browser_cmd->HasSwitch("fingerprint-config") &&
++      IsFingerprintAuthorized()) {
+     base::FilePath config_path =
+         browser_cmd->GetSwitchValuePath("fingerprint-config");
+ 
+-- 
+2.46.0.windows.1
+

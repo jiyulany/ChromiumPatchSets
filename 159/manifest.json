@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "major": 159,
+  "chromium_version": "159.0.8154.105",
+  "status": "windows-release-verified-canvas-pending",
+  "feature_registry": "../registry/features.json",
+  "patchsets_base_commit": "18f72d97f0b90a1cb652b25d17b9580671971ebc",
+  "patch_export_status": "verified",
+  "repositories": {
+    "src": {
+      "path": "src",
+      "upstream_ref": "upstream/stable-159",
+      "base_commit": "6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e",
+      "downstream_branch": "custom-159",
+      "downstream_tip": "b701a02438076c15622a1bba13b21feedab73feb",
+      "downstream_tree": "a4a8bdf0077b93448a97be27c6f13998d2d0c8da",
+      "custom_commit_count": 20
+    },
+    "v8": {
+      "path": "src/v8",
+      "deps_revision": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
+      "base_commit": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
+      "downstream_branch": null,
+      "downstream_tip": null,
+      "custom_commit_count": null,
+      "patch_export_status": "excluded_gitlink"
+    }
+  },
+  "series": {
+    "src": {
+      "common": "series/src/common.series",
+      "windows": "series/src/windows.series"
+    },
+    "v8": {}
+  },
+  "exclusions": [
+    "src/v8 gitlink changes",
+    "src/third_party/dav2d/",
+    "src/third_party/emoji-segmenter/upstream/",
+    "src/third_party/jsoncpp/src/"
+  ],
+  "validation": {
+    "windows": {
+      "patch_rebuild": "passed",
+      "patch_rebuild_tip": "5f4c19e758bceef1cd918a667c6cca9d011a63e3",
+      "patch_rebuild_tree": "a4a8bdf0077b93448a97be27c6f13998d2d0c8da",
+      "tree_matches_snapshot": "passed",
+      "build": "passed",
+      "build_source": "custom-159",
+      "build_command": "f:\\chromium\\chromium-latest\\build_chrome.bat",
+      "build_artifact": "out/Release/chrome.exe",
+      "build_artifact_version": "159.0.8154.105",
+      "features": "partial",
+      "unauthorized_baseline": "passed_11_checks",
+      "authorized_success": "partial_manual_canvas_issue",
+      "verified_at": "2026-12-13T20:41:37+08:00"
+    },
+    "linux": {
+      "patch_rebuild": "not_run",
+      "tree_matches_snapshot": "not_run",
+      "build": "not_run",
+      "features": "not_run",
+      "verified_at": null
+    },
+    "macos": {
+      "patch_rebuild": "not_run",
+      "tree_matches_snapshot": "not_run",
+      "build": "not_run",
+      "features": "not_run",
+      "verified_at": null
+    }
+  }
+}

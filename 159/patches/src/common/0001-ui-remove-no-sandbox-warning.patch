@@ -1,0 +1,27 @@
+From 17e7b4e6215edb70fbd1dc759c4689b3d2e4e32b Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sat, 12 Dec 2026 17:38:40 +0800
+Subject: [PATCH] ui: remove no-sandbox warning
+
+Patch-Key: src/common/no-sandbox-banner
+
+Source: patchsets/154/cross\06-remove-no-sandbox-banner.patch
+
+diff --git a/chrome/browser/ui/startup/bad_flags_prompt.cc b/chrome/browser/ui/startup/bad_flags_prompt.cc
+index 292198210c49edacd1d2914689f936bd5f9c2b85..8b8e3e1b37fae604d663a1d45436a08b737605bc 100644
+--- a/chrome/browser/ui/startup/bad_flags_prompt.cc
++++ b/chrome/browser/ui/startup/bad_flags_prompt.cc
+@@ -99,7 +99,9 @@ const char* const kBadFlags[] = {
+     sandbox::policy::switches::kDisableSeccompFilterSandbox,
+     sandbox::policy::switches::kDisableSetuidSandbox,
+     sandbox::policy::switches::kDisableWebNNCompilerSandbox,
+-    sandbox::policy::switches::kNoSandbox,
++    // ★ Fingerprint build: kNoSandbox intentionally removed — the product
++    // always launches with --no-sandbox, so the "unsupported command-line
++    // flag" infobar would be permanent noise.
+ #if BUILDFLAG(IS_WIN)
+     sandbox::policy::switches::kAllowThirdPartyModules,
+ #endif
+-- 
+2.46.0.windows.1
+

@@ -1,0 +1,15 @@
+0001-clearcote-154-fingerprint-jwt-license-tls-persona.patch
+0001-clearcote-migrate-jwt-license-to-r0-license.patch
+0001-r0-license-harden-lease-start.patch
+0001-fingerprint-add-authorization-gate.patch
+0001-r0-license-add-fatal-handling-controls.patch
+0001-startup-gate-first-window-on-authorization.patch
+0001-ui-remove-no-sandbox-warning.patch
+0001-ui-remove-missing-Google-API-keys-warning.patch
+0001-r0-license-add-silent-logs-and-platform-configuratio.patch
+0001-canvas-align-readback-and-device-memory-hints.patch
+0001-fingerprint-gate-renderer-configuration-on-authoriza.patch
+0001-r0-license-complete-159-platform-support.patch
+0001-fingerprint-adapt-content-build-files-to-Chromium-15.patch
+0001-fingerprint-adapt-ICU-locale-override-to-Chromium-15.patch
+0001-fingerprint-remove-obsolete-accept-language-include.patch

@@ -1,0 +1,39 @@
+From f4eb402fdec5f0d2309e41b6ded71a2b9f6fc160 Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sat, 12 Dec 2026 17:38:43 +0800
+Subject: [PATCH] ui: remove missing Google API keys warning
+
+Patch-Key: src/common/google-api-keys-banner
+
+Source: patchsets/154/cross\07-remove-google-api-keys-banner.patch
+
+diff --git a/chrome/browser/ui/startup/infobar_utils.cc b/chrome/browser/ui/startup/infobar_utils.cc
+index 94d977bdfcc44454f27542ac3cd8d7f72055d7da..f8a20aba93f53cf091032e2cbf3bf52fd199e914 100644
+--- a/chrome/browser/ui/startup/infobar_utils.cc
++++ b/chrome/browser/ui/startup/infobar_utils.cc
+@@ -253,19 +253,9 @@ void AddInfoBarsIfNecessary(BrowserWindowInterface* browser,
+   infobars::ContentInfoBarManager* infobar_manager =
+       infobars::ContentInfoBarManager::FromWebContents(web_contents);
+ 
+-  if (!google_apis::HasAPIKeyConfigured()) {
+-    if (infobars::IsInfoBarMigrated(
+-            infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE)) {
+-      if (auto* manager =
+-              infobars::BrowserInfoBarManager::From(g_browser_process)) {
+-        manager->Show(
+-            tabs::TabInterface::GetFromContents(web_contents),
+-            infobars::InfoBarDelegate::GOOGLE_API_KEYS_INFOBAR_DELEGATE);
+-      }
+-    } else {
+-      GoogleApiKeysInfoBarDelegate::Create(infobar_manager);
+-    }
+-  }
++  // ★ Fingerprint build: the "missing Google API keys" infobar is
++  // suppressed — this build intentionally ships without Google API keys,
++  // so the banner would be permanent noise.
+ 
+   if (ObsoleteSystem::IsObsoleteNowOrSoon()) {
+     PrefService* local_state = g_browser_process->local_state();
+-- 
+2.46.0.windows.1
+

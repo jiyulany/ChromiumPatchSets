@@ -1,0 +1,77 @@
+From 8a7805671a0efaea51736628a2ab02c06601a079 Mon Sep 17 00:00:00 2001
+From: Masker <282280272@qq.com>
+Date: Sun, 13 Dec 2026 20:47:36 +0800
+Subject: [PATCH] fingerprint: adapt ICU locale override to Chromium 159
+
+
+diff --git a/base/i18n/icubridge/default_icu_locale.h b/base/i18n/icubridge/default_icu_locale.h
+index e93cf35ffe52c8b0925c9c2bed9e4e13c3ee80fc..cddda9c1cd87ec0b34857d5afcbcd1bb12688cea 100644
+--- a/base/i18n/icubridge/default_icu_locale.h
++++ b/base/i18n/icubridge/default_icu_locale.h
+@@ -52,6 +52,7 @@ void InitIcuAndResourceBundleBrowserSide();
+ }
+ 
+ namespace blink {
++class FingerprintManager;
+ class LocaleController;
+ }
+ 
+@@ -82,6 +83,7 @@ class BASE_I18N_EXPORT DefaultIcuLocaleSetterKey {
+ 
+  private:
+   friend class ScopedDefaultIcuLocale;
++  friend class ::blink::FingerprintManager;
+   friend class ::blink::LocaleController;
+   friend class ::android_webview::AwMainDelegate;
+   friend void ::android_webview::InitIcuAndResourceBundleBrowserSide();
+diff --git a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
+index 74e2fb1984c43641cef1af3a4839ec1f4a4dacb6..4eafc01595c0b0e70707a047691eb7b40b65e260 100644
+--- a/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
++++ b/third_party/blink/renderer/core/fingerprint/fingerprint_manager.cc
+@@ -6,7 +6,8 @@
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_util.h"
+-#include "base/i18n/rtl.h"
++#include "base/i18n/icubridge/default_icu_locale.h"
++#include "base/i18n/tag_converters.h"
+ #include "base/json/json_reader.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+@@ -2098,11 +2099,19 @@ void FingerprintManager::ApplyLanguageOverride() {
+     return;
+   }
+ 
+-  // Use the first language in the list as the ICU default locale
+-  std::string locale = language_config_.languages[0].Ascii();
+-  LOG(INFO) << "[Fingerprint] Applying ICU locale override: " << locale;
+-  base::i18n::SetICUDefaultLocale(locale);
+-  LOG(INFO) << "[Fingerprint] ICU default locale set to: " << locale;
++  // Use the first language in the list as the ICU default locale.
++  const std::string locale_id = language_config_.languages[0].Ascii();
++  auto language_tag = base::i18n::GetLanguageTagFromString(locale_id);
++  if (!language_tag) {
++    LOG(WARNING) << "[Fingerprint] Invalid ICU locale override: " << locale_id
++                 << "; falling back to en-US";
++    language_tag = base::i18n::GetKnownLanguageTag("en-US");
++  }
++  LOG(INFO) << "[Fingerprint] Applying ICU locale override: " << locale_id;
++  base::i18n::SetDefaultIcuLocale(base::i18n::DefaultIcuLocaleSetterKey(),
++                                  *language_tag);
++  LOG(INFO) << "[Fingerprint] ICU default locale set to: "
++            << language_tag->tag_string();
+ 
+   // Notify all V8 main-thread isolates to clear their cached default locale.
+   // Without this, V8's Isolate::DefaultLocale() keeps the stale value read
+@@ -2130,7 +2139,7 @@ void FingerprintManager::ApplyLanguageOverride() {
+       TaskType::kInternalDefault);
+ 
+   LOG(INFO) << "[Fingerprint] All V8 isolates notified of locale change: "
+-            << locale;
++            << language_tag->tag_string();
+ }
+ 
+ HardwareConfig FingerprintManager::GetHardwareConfig() const {
+-- 
+2.46.0.windows.1
+

@@ -1,0 +1,45 @@
+diff --git a/chrome/browser/r0_license/r0_license_monitor.cc b/chrome/browser/r0_license/r0_license_monitor.cc
+index ad508a59b82be6a7b0fafadb650dff2cff9a1392..63503b7609faa8fc4c432e16c8e4afab4a9fd94b 100644
+--- a/chrome/browser/r0_license/r0_license_monitor.cc
++++ b/chrome/browser/r0_license/r0_license_monitor.cc
+@@ -64,9 +64,11 @@ constexpr char kEnvApiBase[] = "R0_API_BASE";
+ constexpr char kSwitchFatalExitDelay[] = "r0-fatal-exit-delay-ms";
+ constexpr char kEnvFatalExitDelay[] = "R0_FATAL_EXIT_DELAY_MS";
+ 
+-// Server endpoints.
+-constexpr char kStartPath[] = "/api/v1/client/api-key-leases/start";
+-constexpr char kAlivePath[] = "/api/v1/client/api-key-leases/alive";
++// v2 server endpoints. The server returns a 300-second heartbeat interval
++// and a signed lease valid for up to 900 seconds; response values and the
++// verified token expiry remain authoritative.
++constexpr char kStartPath[] = "/api/v1/client/api-key-leases/start-v2";
++constexpr char kAlivePath[] = "/api/v1/client/api-key-leases/alive-v2";
+ constexpr char kEndPath[] = "/api/v1/client/api-key-leases/end";
+ 
+ // Network and timing.
+diff --git a/chrome/browser/r0_license/r0_license_monitor.h b/chrome/browser/r0_license/r0_license_monitor.h
+index a9670934cc22a4859e3890d2ea67ee92cdfd7948..29ee47a1d8862929a596865a4f3f958080276ab0 100644
+--- a/chrome/browser/r0_license/r0_license_monitor.h
++++ b/chrome/browser/r0_license/r0_license_monitor.h
+@@ -5,13 +5,14 @@
+ // ★ Fingerprint: 联网心跳授权（R0Browser API Key 租约 v2）
+ //
+ // 本模块替代旧的 jwt_license_monitor.cc，实现
+-// API-KEY-LEASES-PRODUCTION.md 所述的 start / alive / end 三段式租约链路：
+-//   start:  POST /api/v1/client/api-key-leases/start
+-//           api_key + install_id + instance_id + platform + version
+-//   alive:  POST /api/v1/client/api-key-leases/alive
+-//           token + (lease_id, install, instance) + sequence + nonce + proof
+-//           proof = base64url(HMAC-SHA256(lease_secret, canonical))
+-//   end:    同 alive，但 operation="end"
++// API-KEY-LEASES-PRODUCTION.md 所述的 start-v2 / alive-v2 / end 三段式租约链路：
++//   start-v2:  POST /api/v1/client/api-key-leases/start-v2
++//              api_key + install_id + instance_id + platform + version
++//   alive-v2:  POST /api/v1/client/api-key-leases/alive-v2
++//              token + (lease_id, install, instance) + sequence + nonce + proof
++//              proof = base64url(HMAC-SHA256(lease_secret, canonical))
++//   end:       共用原地址，proof 的 operation="end"
++// v2 默认每 300 秒心跳，成功续约后最长有效 900 秒，均以服务端响应为准。
+ // 每段响应的 token 由服务端 Ed25519 签名，客户端用编译期内置公钥验签。
+ // 客户端只用 token 的 expires_at 计算剩余寿命，不信任 lease_ttl_seconds。
+ // alive 重试必须复用同一份请求体（protocol §8 的幂等约束）。

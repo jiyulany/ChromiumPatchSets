@@ -1,8 +1,8 @@
 # Chromium 154 → 159 实际迁移记录
 
-> 记录日期：2026-12-13
+> 记录日期：2026-12-15
 >
-> 状态：源码迁移、Release 编译、未授权基线回归、Canvas 修复和 21 个补丁的干净重建均已验证。完整功能注册表尚未全量验收，Linux/macOS 也未构建验证。
+> 状态：源码迁移、Release 编译、未授权基线回归、Canvas 修复、v2 租约端点切换和 22 个补丁的干净重建均已验证。v2 完整续期未自动验收，由用户自行运行测试；完整功能注册表尚未全量验收，Linux/macOS 也未构建验证。
 
 ## 1. 固定版本和提交
 
@@ -18,9 +18,9 @@
 | 新 Chromium | `159.0.8154.105` |
 | 新 `src` 官方基线 | `6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e` |
 | 当前开发分支 | `custom-159` |
-| 当前自定义 tip | `16d9dd64501515cbe4187d4ae35567265b2e5587` |
-| 当前自定义提交数 | 21 |
-| 当前 tracked 源码 tree | `f052b3bbd057a76ef5aa711c6ee8fb497031e0a3` |
+| 当前自定义 tip | `8b2b25c9c3a3c99a203a334de16c125906b4541d` |
+| 当前自定义提交数 | 22 |
+| 当前 tracked 源码 tree | `e2fb7f9d887ad0b39be523c0d455bf9126685830` |
 | 159 DEPS 的 V8 基线 | `ac27cdef9f6b34eb0df0842974001cc4fcca4dbc` |
 
 以上 SHA 是复现依据。分支名和 Chromium major 版本号不能代替精确 commit。
@@ -68,7 +68,7 @@ Rebase 完成后，16 个提交被重放到 159 基线，迁移分支 tip 为 `0
 - `8a7805671a0efaea51736628a2ab02c06601a079`：适配 ICU locale API。
 - `b701a02438076c15622a1bba13b21feedab73feb`：删除已失效头文件引用。
 
-最初从 `43431d5...` 建立 `custom-159` 并提交后三项适配，形成 20 个自定义提交。之后增加 `16d9dd64501515cbe4187d4ae35567265b2e5587` 修复 Canvas 读回稳定性，当前共 21 个自定义提交。
+最初从 `43431d5...` 建立 `custom-159` 并提交后三项适配，形成 20 个自定义提交。之后增加 `16d9dd64501515cbe4187d4ae35567265b2e5587` 修复 Canvas 读回稳定性，再增加 `8b2b25c9c3a3c99a203a334de16c125906b4541d` 切换 v2 租约端点，当前共 22 个自定义提交。
 
 ## 4. 159 的语义和编译适配
 
@@ -115,11 +115,11 @@ f:\chromium\chromium-latest\build_chrome.bat
 15m37.42s Build Succeeded: 2422 steps - 2.58/s
 ```
 
-Canvas 修复后使用 `-j 28` 再次构建，增量结果为 `1m30.01s Build Succeeded: 48 steps`。最新产物：
+Canvas 修复后使用 `-j 28` 再次构建，增量结果为 `1m30.01s Build Succeeded: 48 steps`。v2 租约端点切换后继续通过同一 BAT 构建，结果为 `1m46.23s Build Succeeded: 6 steps`。最新产物：
 
 - `src/out/Release/chrome.exe`
 - 版本：`159.0.8154.105`
-- 时间：`2026/12/13 23:29:11`
+- 时间：`2026/12/14 00:03:58`
 
 实际遇到的问题：
 
@@ -163,11 +163,17 @@ Canvas 修复后使用 `-j 28` 再次构建，增量结果为 `1m30.01s Build Su
 
 完整功能注册表和 Linux/macOS 仍未全量验证。R0 是唯一授权路径，不恢复 JWT。测试 BAT 和配置不得提交真实 API Key 到公共补丁仓库。
 
+### R0 v2 租约端点
+
+提交 `8b2b25c9c3a3c99a203a334de16c125906b4541d` 将启动和续期入口分别切换为 `start-v2` 与 `alive-v2`，`end` 继续共用原地址。v2 默认心跳为 300 秒，客户端加入 ±15% 抖动，实际约为 255–345 秒；成功续约后的租约最长有效 900 秒。服务端响应值和通过 Ed25519 验签的 token 到期时间仍是调度依据。
+
+本次没有修改心跳算法、失败重试、alive 幂等请求体、拒绝后的 fatal 行为或授权门控；159 特有的普通/OTR Profile `Accept-Language` 授权后刷新逻辑完整保留。真实请求的 NetLog 冒烟检查观察到了 `start-v2` 和正常退出时的 `end`，但测试窗口在首次 `alive-v2` 前结束，因此完整续期未自动验收，后续由用户自行运行测试。
+
 ## 7. 本目录补丁内容和重建证据
 
 ```text
 159/
-├─ patches/src/common/       # 16 个通用 src 提交
+├─ patches/src/common/       # 17 个通用 src 提交
 ├─ patches/src/windows/      # 5 个 Windows 专属提交，含二进制图标
 ├─ series/src/common.series
 ├─ series/src/windows.series
@@ -183,22 +189,22 @@ Canvas 修复后使用 `-j 28` 再次构建，增量结果为 `1m30.01s Build Su
 - `third_party/jsoncpp/src/`；
 - 测试 BAT 中的凭据和本机 Profile。
 
-验证时在独立 worktree 的精确官方基线 `6bec2fc...` 上，先逐行读取 `common.series`，再读取 `windows.series`，对每个条目执行 `git am --3way`。21 个补丁全部无冲突应用。
+验证时在独立 worktree 的精确官方基线 `6bec2fc...` 上，先逐行读取 `common.series`，再读取 `windows.series`，对每个条目执行 `git am --3way`。22 个补丁全部无冲突应用。
 
 验证结果：
 
 | 项目 | 值 |
 |---|---|
-| 验证分支 | `verify/patch-rebuild-159-canvas` |
-| 重建 tip | `3a480ae09acf8aa73bbe1cd6e3819b9552b53634` |
-| 重建提交数 | 21 |
-| 重建 tree | `f052b3bbd057a76ef5aa711c6ee8fb497031e0a3` |
+| 验证分支 | `verify/patch-rebuild-159-v2` |
+| 重建 tip | `6f2da5c02dcd98ae171a54657d1d937d47e83566` |
+| 重建提交数 | 22 |
+| 重建 tree | `e2fb7f9d887ad0b39be523c0d455bf9126685830` |
 | 与 `custom-159` tree 比较 | 完全一致 |
 
 common/Windows 分组应用会改变不同平台提交的相对顺序，因此重建 commit SHA 与 `custom-159` 不同；最终 tracked tree 相同才是本次等价性判断依据。
 
 ## 8. 后续版本迁移要求
 
-Canvas 修复已经作为独立源码提交导出，并完成编译、授权/未授权运行回归和完整补丁重建。后续 160/161 应从 `16d9dd64501515cbe4187d4ae35567265b2e5587` 或更新的已验证 159 tip 迁移，不再使用旧的 20 提交检查点，也不从 154 原始大提交重新开始。
+Canvas 修复和 v2 租约端点切换均已作为独立源码提交导出，并完成编译和完整补丁重建。后续 160/161 应从 `8b2b25c9c3a3c99a203a334de16c125906b4541d` 或更新的已验证 159 tip 迁移，不再使用旧的 20/21 提交检查点，也不从 154 原始大提交重新开始。
 
-迁移后必须重复 Canvas 默认 GPU、CPU、OffscreenCanvas 和未授权基线测试，确认新版没有重新引入读回后端切换导致的不稳定。
+迁移后必须重复 Canvas 默认 GPU、CPU、OffscreenCanvas 和未授权基线测试，确认新版没有重新引入读回后端切换导致的不稳定；同时验证 `start-v2`、`alive-v2`、`end` 请求及服务端 300 秒心跳的抖动调度。

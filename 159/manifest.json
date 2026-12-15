@@ -2,9 +2,9 @@
   "schema_version": 1,
   "major": 159,
   "chromium_version": "159.0.8154.105",
-  "status": "windows-canvas-fix-verified",
+  "status": "windows-v2-lease-build-verified",
   "feature_registry": "../registry/features.json",
-  "patchsets_base_commit": "fb7b17172691acbf23a4f23880c8d6c42bea302d",
+  "patchsets_base_commit": "46c7e00ed1b348032b0e45afbc81e4c38308f3cf",
   "patch_export_status": "verified",
   "repositories": {
     "src": {
@@ -12,9 +12,9 @@
       "upstream_ref": "upstream/stable-159",
       "base_commit": "6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e",
       "downstream_branch": "custom-159",
-      "downstream_tip": "16d9dd64501515cbe4187d4ae35567265b2e5587",
-      "downstream_tree": "f052b3bbd057a76ef5aa711c6ee8fb497031e0a3",
-      "custom_commit_count": 21
+      "downstream_tip": "8b2b25c9c3a3c99a203a334de16c125906b4541d",
+      "downstream_tree": "e2fb7f9d887ad0b39be523c0d455bf9126685830",
+      "custom_commit_count": 22
     },
     "v8": {
       "path": "src/v8",
@@ -42,8 +42,8 @@
   "validation": {
     "windows": {
       "patch_rebuild": "passed",
-      "patch_rebuild_tip": "3a480ae09acf8aa73bbe1cd6e3819b9552b53634",
-      "patch_rebuild_tree": "f052b3bbd057a76ef5aa711c6ee8fb497031e0a3",
+      "patch_rebuild_tip": "6f2da5c02dcd98ae171a54657d1d937d47e83566",
+      "patch_rebuild_tree": "e2fb7f9d887ad0b39be523c0d455bf9126685830",
       "tree_matches_snapshot": "passed",
       "build": "passed",
       "build_source": "custom-159",
@@ -53,7 +53,8 @@
       "features": "partial",
       "unauthorized_baseline": "passed_11_checks",
       "authorized_success": "canvas_passed_other_features_partial",
-      "verified_at": "2026-12-13T23:29:11+08:00"
+      "lease_v2": "build_passed_full_renewal_not_run",
+      "verified_at": "2026-12-15T20:49:17+08:00"
     },
     "linux": {
       "patch_rebuild": "not_run",

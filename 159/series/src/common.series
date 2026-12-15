@@ -14,3 +14,4 @@
 0001-fingerprint-adapt-ICU-locale-override-to-Chromium-15.patch
 0001-fingerprint-remove-obsolete-accept-language-include.patch
 0001-fingerprint-keep-canvas-readback-backend-stable.patch
+0001-r0-license-use-v2-lease-endpoints.patch

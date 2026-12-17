@@ -20,18 +20,21 @@
       "path": "src/v8",
       "deps_revision": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
       "base_commit": "ac27cdef9f6b34eb0df0842974001cc4fcca4dbc",
-      "downstream_branch": null,
-      "downstream_tip": null,
-      "custom_commit_count": null,
-      "patch_export_status": "excluded_gitlink"
+      "downstream_branch": "custom-159",
+      "downstream_tip": "39aa04afc4d6827cadee76804fff75632a74fd8e",
+      "custom_commit_count": 1,
+      "patch_export_status": "verified"
     }
   },
   "series": {
     "src": {
       "common": "series/src/common.series",
-      "windows": "series/src/windows.series"
+      "windows": "series/src/windows.series",
+      "mac": "series/src/mac.series"
     },
-    "v8": {}
+    "v8": {
+      "common": "series/v8/common.series"
+    }
   },
   "exclusions": [
     "src/v8 gitlink changes",
@@ -64,11 +67,15 @@
       "verified_at": null
     },
     "macos": {
-      "patch_rebuild": "not_run",
+      "patch_rebuild": "passed",
       "tree_matches_snapshot": "not_run",
-      "build": "not_run",
+      "build": "passed",
+      "build_source": "custom-159",
+      "build_command": "autoninja -C out/Official159 chrome",
+      "build_artifact": "out/Official159/Chromium.app",
+      "build_artifact_version": "159.0.8154.105",
       "features": "not_run",
-      "verified_at": null
+      "verified_at": "2026-12-17T01:36:39+08:00"
     }
   }
 }

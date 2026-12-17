@@ -208,3 +208,35 @@ common/Windows 分组应用会改变不同平台提交的相对顺序，因此�
 Canvas 修复和 v2 租约端点切换均已作为独立源码提交导出，并完成编译和完整补丁重建。后续 160/161 应从 `8b2b25c9c3a3c99a203a334de16c125906b4541d` 或更新的已验证 159 tip 迁移，不再使用旧的 20/21 提交检查点，也不从 154 原始大提交重新开始。
 
 迁移后必须重复 Canvas 默认 GPU、CPU、OffscreenCanvas 和未授权基线测试，确认新版没有重新引入读回后端切换导致的不稳定；同时验证 `start-v2`、`alive-v2`、`end` 请求及服务端 300 秒心跳的抖动调度。
+
+## 9. macOS 159 补丁适配与构建（2026-12-17）
+
+在 macOS arm64 的精确官方基线 `6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e`
+上，按 `common.series` 逐个执行 `git am --3way`，17 个通用补丁全部无冲突应用。
+154 的 `mac/01-install-identity-mac.patch` 已包含在通用补丁
+`r0-license-complete-159-platform-support` 中，不得重复应用。
+
+额外完成并导出：
+
+- `patches/src/mac/0001-macos-add-worker-id-dock-badge.patch`：将 154 的 Dock
+  工号角标适配到 159 当前 `dock_icon.mm` 方法布局，src 提交为
+  `4ed9ab17a2d7de9e0d55936f901cf0baba9111b0`；对应清单位为
+  `series/src/mac.series`。
+- `patches/v8/common/0001-fingerprint-adapt-CDP-overrides-to-Chromium-159.patch`：
+  在 v8 `ac27cdef9f6b34eb0df0842974001cc4fcca4dbc` 上无冲突恢复三段 CDP
+  修改，v8 提交为 `39aa04afc4d6827cadee76804fff75632a74fd8e`；对应清单为
+  `series/v8/common.series`。src 的 v8 gitlink 仍不提交。
+
+按用户要求直接在 `src/out/Official159` 覆盖构建补丁版本，参数沿用官方构建并
+恢复 `r0_license_silent_logs = false`，未改动 `out/Default` 或 `out/x64`。
+首次增量构建因对话中断而收到 signal（917 done、0 failed），随后从同一目录
+续跑，最终结果为：
+
+```text
+17m19.49s Build Succeeded: 723 steps - 0.70/s
+```
+
+产物为 `src/out/Official159/Chromium.app`，`Info.plist` 版本为
+`159.0.8154.105`，实际 Chromium Framework 于 2026-12-17 01:35:04 +08:00
+重新链接。此次只验证补丁应用、编译、链接和版本，未启动浏览器，未执行 Keychain、
+Dock 角标、CDP、授权、Canvas 或续期功能测试。

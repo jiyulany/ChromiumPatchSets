@@ -1,0 +1,255 @@
+From 39aa04afc4d6827cadee76804fff75632a74fd8e Mon Sep 17 00:00:00 2001
+From: jiyulany <daisixuan@gmail.com>
+Date: Thu, 17 Dec 2026 00:36:57 +0800
+Subject: [PATCH] fingerprint: adapt CDP overrides to Chromium 159
+
+---
+ src/flags/flag-definitions.h |  8 ++++++++
+ src/inspector/v8-console.cc  | 33 +++++++++++++++++++++++++++++++++
+ src/parsing/parser-base.h    |  8 ++++++++
+ 3 files changed, 49 insertions(+)
+
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 7e82e7c2225e254bb2eb37e4186484048c2d3ff1..7021d641380af74d606cf4be96fa3a2fe673d752 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -3249,6 +3249,14 @@ DEFINE_BOOL(log_colour, ENABLE_LOG_COLOUR,
+ DEFINE_BOOL(expose_inspector_scripts, false,
+             "expose injected-script-source.js for debugging")
+ 
++// CDP detection evasion: suppress all console.* output reporting to DevTools.
++DEFINE_BOOL(console_output_disabled, false,
++            "suppress all console.* output reporting to DevTools")
++
++// Infinite-debugger evasion: make the `debugger` statement a no-op.
++DEFINE_BOOL(debugger_keyword_disabled, false,
++            "make the `debugger` statement a no-op (evade infinite debugger)")
++
+ // execution.cc
+ //
+ // Note: the value of this flag may not match what is actually available. In
+diff --git a/src/inspector/v8-console.cc b/src/inspector/v8-console.cc
+index 1f3075a131f99eca60556dc7b0e0eb0195f7caed..d2247dfcb0d209d09c7125379fa504a8e7ef439e 100644
+--- a/src/inspector/v8-console.cc
++++ b/src/inspector/v8-console.cc
+@@ -35,11 +35,22 @@
+ #include "src/inspector/v8-value-utils.h"
+ #include "src/tracing/trace-event.h"
+ #include "src/tracing/trace-id.h"
++#include "src/flags/flags.h"
+ 
+ namespace v8_inspector {
+ 
+ namespace {
+ 
++// Returns true when console.* output reporting to DevTools is suppressed.
++// This is used for CDP (Chrome DevTools Protocol) detection evasion: when a
++// page probes for an attached debugger via console.* side effects, suppressing
++// the inspector reporting makes the detection come back negative.
++// Controlled by the --console_output_disabled V8 flag (set from the cdp_fp
++// fingerprint config by the browser).
++inline bool ConsoleOutputDisabled() {
++  return v8::internal::v8_flags.console_output_disabled;
++}
++
+ String16 consoleContextToString(
+     v8::Isolate* isolate, const v8::debug::ConsoleContext& consoleContext) {
+   if (consoleContext.id() == 0) return String16();
+@@ -245,6 +256,7 @@ V8Console::V8Console(V8InspectorImpl* inspector) : m_inspector(inspector) {}
+ 
+ void V8Console::Debug(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Debug");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kDebug);
+@@ -252,6 +264,7 @@ void V8Console::Debug(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Error(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Error");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kError);
+@@ -259,6 +272,7 @@ void V8Console::Error(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Info(const v8::debug::ConsoleCallArguments& info,
+                      const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Info");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kInfo);
+@@ -266,6 +280,7 @@ void V8Console::Info(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Log(const v8::debug::ConsoleCallArguments& info,
+                     const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Log");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kLog);
+@@ -273,6 +288,7 @@ void V8Console::Log(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Warn(const v8::debug::ConsoleCallArguments& info,
+                      const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Warn");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kWarning);
+@@ -280,6 +296,7 @@ void V8Console::Warn(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Dir(const v8::debug::ConsoleCallArguments& info,
+                     const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Dir");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kDir);
+@@ -287,6 +304,7 @@ void V8Console::Dir(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::DirXml(const v8::debug::ConsoleCallArguments& info,
+                        const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::DirXml");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kDirXML);
+@@ -294,6 +312,7 @@ void V8Console::DirXml(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Table(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Table");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCall(ConsoleAPIType::kTable);
+@@ -301,6 +320,7 @@ void V8Console::Table(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Trace(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Trace");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCallWithDefaultArgument(ConsoleAPIType::kTrace,
+@@ -309,6 +329,7 @@ void V8Console::Trace(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Group(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Group");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCallWithDefaultArgument(ConsoleAPIType::kStartGroup,
+@@ -318,6 +339,7 @@ void V8Console::Group(const v8::debug::ConsoleCallArguments& info,
+ void V8Console::GroupCollapsed(
+     const v8::debug::ConsoleCallArguments& info,
+     const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+               "V8Console::GroupCollapsed");
+   ConsoleHelper(info, consoleContext, m_inspector)
+@@ -327,6 +349,7 @@ void V8Console::GroupCollapsed(
+ 
+ void V8Console::GroupEnd(const v8::debug::ConsoleCallArguments& info,
+                          const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::GroupEnd");
+   ConsoleHelper(info, consoleContext, m_inspector)
+       .reportCallWithDefaultArgument(ConsoleAPIType::kEndGroup,
+@@ -335,6 +358,7 @@ void V8Console::GroupEnd(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Clear(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Clear");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+   if (!helper.groupId()) return;
+@@ -345,6 +369,7 @@ void V8Console::Clear(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Count(const v8::debug::ConsoleCallArguments& info,
+                       const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+                     "V8Console::Count");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+@@ -368,6 +393,7 @@ void V8Console::Count(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::CountReset(const v8::debug::ConsoleCallArguments& info,
+                            const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+                     "V8Console::CountReset");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+@@ -391,6 +417,7 @@ void V8Console::CountReset(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Assert(const v8::debug::ConsoleCallArguments& info,
+                        const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Assert");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+   DCHECK(!helper.firstArgToBoolean(false));
+@@ -408,6 +435,7 @@ void V8Console::Assert(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Profile(const v8::debug::ConsoleCallArguments& info,
+                         const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+                     "V8Console::Profile");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+@@ -428,6 +456,7 @@ void V8Console::Profile(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::ProfileEnd(const v8::debug::ConsoleCallArguments& info,
+                            const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+                     "V8Console::ProfileEnd");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+@@ -448,6 +477,7 @@ void V8Console::ProfileEnd(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::Time(const v8::debug::ConsoleCallArguments& info,
+                      const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::Time");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+   v8::Local<v8::String> label;
+@@ -468,6 +498,7 @@ void V8Console::Time(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::TimeLog(const v8::debug::ConsoleCallArguments& info,
+                         const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::TimeLog");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+   v8::Local<v8::String> label;
+@@ -492,6 +523,7 @@ void V8Console::TimeLog(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::TimeEnd(const v8::debug::ConsoleCallArguments& info,
+                         const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"), "V8Console::TimeEnd");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+   v8::Local<v8::String> label;
+@@ -517,6 +549,7 @@ void V8Console::TimeEnd(const v8::debug::ConsoleCallArguments& info,
+ 
+ void V8Console::TimeStamp(const v8::debug::ConsoleCallArguments& info,
+                           const v8::debug::ConsoleContext& consoleContext) {
++  if (ConsoleOutputDisabled()) return;
+   TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("v8.inspector"),
+               "V8Console::TimeStamp");
+   ConsoleHelper helper(info, consoleContext, m_inspector);
+diff --git a/src/parsing/parser-base.h b/src/parsing/parser-base.h
+index 8d46afb9f06c5cf7b35e62a391a1fd08adb70052..68b7f898734084d08c08c080191e099e71fd6694 100644
+--- a/src/parsing/parser-base.h
++++ b/src/parsing/parser-base.h
+@@ -6038,6 +6038,14 @@ ParserBase<Impl>::ParseDebuggerStatement() {
+   int pos = peek_position();
+   Consume(Token::kDebugger);
+   ExpectSemicolon();
++  // ★ Infinite-debugger / CDP evasion: when enabled, `debugger` becomes an
++  // empty statement so anti-debugging "infinite debugger" loops cannot pause
++  // an attached DevTools. Must use EmptyStatement (a real no-op that parsing
++  // continues past), NOT NullStatement (nullptr), which ParseStatementList
++  // treats as a hard parse failure and aborts the whole statement list.
++  if (v8_flags.debugger_keyword_disabled) {
++    return factory()->EmptyStatement();
++  }
+   return factory()->NewDebuggerStatement(pos);
+ }
+ 
+-- 
+2.50.1 (Apple Git-155)
+

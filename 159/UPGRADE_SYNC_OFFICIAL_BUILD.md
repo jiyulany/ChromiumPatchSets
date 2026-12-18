@@ -1,12 +1,18 @@
 # Chromium 大版本增量升级与官方基线编译（不重新克隆）
 
-> 实测路径：154.0.8033.0 → 159.0.8154.105（macOS arm64）。
+> 实测路径：154.0.8033.0 → 159.0.8154.105（macOS arm64、Linux x64）。
 > 目标：160 / 161 换参数复用同一流程。只升级官方源码与依赖环境，
 > 自定义 patch 在官方基线编译通过后再单独应用（见文末「后续步骤」）。
 >
 > 实测完成（2026-12-16）：官方 159 无 patch 构建成功，最终一轮耗时
 > 1h26m56s，`Build Succeeded: 22741 steps`。产物 `Chromium.app` 约 383 MiB，
 > `Info.plist` 版本为 `159.0.8154.105`；未做运行测试。
+>
+> Linux x64 实测完成（2026-12-18）：官方 159 无 patch 构建成功，耗时
+> 1h19m46.78s，`Build Succeeded: 58101 steps`，`BUILD_EXIT=0`；产物
+> `out/Official159/chrome --version` 为 `159.0.8154.105`。随后 17 个通用
+> src 补丁和 1 个 V8 补丁重建、定制版增量续跑及 zip 打包均通过，详见
+> `MIGRATION_154_TO_159.md` 第 10 节；功能测试未执行。
 
 ## 0. 约定
 
@@ -127,16 +133,21 @@ autoninja -C out/Official159 chrome
 - 参数沿用旧版 `out/Default/args.gn`，**去掉** `r0_license_silent_logs`
   （该 arg 由 patch 引入，官方源码未声明）。
 - 必须从 `src/` 源码根目录运行 `gn gen out/Official159`；从上一级运行会报
-  `Can't find source root`。本次生成 37406 个 targets。
-- 不覆盖 `out/Default`（arm64 154 产物）、`out/x64`（x64 154 产物）。
+  `Can't find source root`。macOS 本次生成 37406 个 targets；Linux 为 37360 个。
+- 不覆盖历史 `out/Default`、`out/x64` 产物。
 - 中断后直接重复 `autoninja` 命令即可增量续跑，不要清理输出目录。
-- 不启动应用即可核验版本：
+- macOS 不启动应用即可核验版本：
   ```bash
   test -x out/Official159/Chromium.app/Contents/MacOS/Chromium
   /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
     out/Official159/Chromium.app/Contents/Info.plist
   ```
-  实测输出 `159.0.8154.105`；构建日志同时应包含 `build finished` 和
+- Linux 使用：
+  ```bash
+  test -x out/Official159/chrome
+  out/Official159/chrome --version
+  ```
+  两端实测均输出 `159.0.8154.105`；构建日志同时应包含 `build finished` 和
   `Build Succeeded`，且没有 `FAILED:`。
 
 ## 5. 160 / 161 复用
@@ -147,12 +158,14 @@ autoninja -C out/Official159 chrome
 `ChromiumPatchSets/<major>/series/` 用 `git am --3way` 重建（Windows 端
 159 已验证 22 补丁无冲突）。
 
-## 6. 后续步骤（本次刻意不做）
+## 6. 后续步骤（官方基线通过后）
 
-1. 官方 159 编译通过后，在 `custom-159` 上按
-   `ChromiumPatchSets/159/series/src/common.series` 顺序 `git am --3way`
-   17 个通用补丁（macOS 不应用 `windows.series`）。
-2. 154 `cross/10` 的 v8 CDP 三段改动未包含在 159 系列
-   （`excluded_gitlink`），需单独适配到 v8 `ac27cdef`，否则 `cdp_fp` 不生效。
-3. 品牌图标：`ChromiumPatchSets/154/branding/generate_icons_macos.sh`
-   需确认 159 资源路径后重新生成。
+1. 在 `custom-159` 上按 `series/src/common.series` 顺序 `git am --3way`
+   17 个通用补丁。Windows 再应用 `windows.series`，macOS 再应用 `mac.series`；
+   Linux 不需要额外平台补丁。
+2. 在 V8 `ac27cdef` 基线上按 `series/v8/common.series` 应用已导出的 159
+   CDP 补丁，不要直接套用 154 diff，也不要把 src 的 V8 gitlink 纳入提交。
+3. 154 的 Linux install identity 与 macOS install identity 均已包含在通用补丁
+   `r0-license-complete-159-platform-support` 中，不得重复应用旧平台补丁。
+4. macOS 品牌图标：`154/branding/generate_icons_macos.sh` 需确认 159
+   资源路径后重新生成。

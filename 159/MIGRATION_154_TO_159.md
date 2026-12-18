@@ -240,3 +240,74 @@ Canvas 修复和 v2 租约端点切换均已作为独立源码提交导出，并
 `159.0.8154.105`，实际 Chromium Framework 于 2026-12-17 01:35:04 +08:00
 重新链接。此次只验证补丁应用、编译、链接和版本，未启动浏览器，未执行 Keychain、
 Dock 角标、CDP、授权、Canvas 或续期功能测试。
+
+## 10. Linux x64 159 补丁重建、构建与打包（2026-12-18）
+
+### 10.1 官方基线与补丁完整性
+
+Linux/WSL 工作区使用与 Windows/macOS 相同的精确官方基线
+`6bec2fcab7cb578de320a1c7a64f02ed7cb6b20e`，V8 为
+`ac27cdef9f6b34eb0df0842974001cc4fcca4dbc`。依赖同步和 hooks 完成后，
+先在无自定义 patch 的 `out/Official159` 构建官方基线：
+
+```text
+1h19m46.78s Build Succeeded: 58101 steps - 12.14/s
+BUILD_EXIT=0
+Chromium 159.0.8154.105
+```
+
+随后按 `series/src/common.series` 顺序以 `git am --3way` 应用 17 个通用补丁，
+全部无冲突；按 `series/v8/common.series` 应用 1 个 V8 CDP 补丁。重建结果为：
+
+| 项目 | 值 |
+|---|---|
+| src HEAD | `04aeff3dd9f0f2223efd9849b28c8ff2fdb2e17d` |
+| src tracked tree | `092da1f4d209154d991f18c2b795ca1696c81823` |
+| src 通用提交数 | 17 |
+| V8 HEAD | `2819a07eb7743cac18dfbe49d0b30420eaf26e5f` |
+| V8 自定义提交数 | 1 |
+
+Linux 只应用通用补丁，不与包含 Windows/macOS 专属提交的完整快照 tree 比较。
+审计时 src 除预期的 V8 gitlink 外没有 tracked 工作区改动，V8 工作区干净，
+因此本次没有需要新增导出的 Linux 源码 patch。
+
+154 的 `linux/03-install-identity-linux.patch` 已并入通用补丁
+`0001-r0-license-complete-159-platform-support.patch`，包含 Linux 身份文件、
+`BUILD.gn` 平台分流和 `linux-x64`/`linux-arm64` 标识。154 与 159 的
+`install_identity_linux.cc` 仅有格式差异，不得重复应用旧 Linux 补丁。
+
+### 10.2 定制版构建
+
+应用补丁后恢复 `r0_license_silent_logs = true`，重新执行 `gn gen` 成功。
+首次定制版构建因电脑意外关机中断；确认原进程消失后从同一输出目录增量续跑，
+没有清理输出或重新克隆：
+
+```text
+3m33.84s Build Succeeded: 85 steps - 0.40/s
+CUSTOM_BUILD_EXIT=0
+Chromium 159.0.8154.105
+```
+
+最终产物为 `src/out/Official159/chrome`，大小 `556358880 bytes`，于
+2026-12-18 20:17:06 +0800 重新链接。历史 `out/Default` 未覆盖。
+
+### 10.3 Linux 运行与打包工具验证
+
+工作区辅助脚本 `run.sh`、`package.sh`、`test.sh` 默认输出目录已切换为
+`out/Official159`；新增 `run_no_fingerprint.sh`，通过 `run.sh
+--no-fingerprint` 完全省略 `--fingerprint-config`，并使用独立 profile。
+这些脚本属于 `chromium-latest` 工作区工具，不进入 Chromium src patch series。
+
+`package.sh` 默认同时构建 `chrome` 和 `chrome_sandbox`。sandbox 增量构建为
+`Build Succeeded: 3 steps`；zip 的 CRC、关键运行时文件、可执行权限、包内
+安装脚本语法、VERSION 和 159 命名均通过。产物为：
+
+```text
+dist/chromium159-159.0.8154.105-linux64-unstable.zip
+sha256: a7b361f0c9e784c5b09f3760f8bd1169c715d2e2e88ef17255c8d52527ae363e
+```
+
+打包仍明确告警并跳过未生成的 `chrome_management_service`、
+`PrivacySandboxAttestationsPreloaded/` 和 `extensions/`。本次未执行需要 root
+的安装测试，也未启动浏览器执行授权、未授权基线、Canvas、CDP 或 v2 完整续期
+功能测试；这些项目不能由编译和打包成功推定为通过。
